@@ -10,6 +10,8 @@ export type MenuItem = {
   title?: string
   disabled?: boolean
   active?: boolean
+  danger?: boolean
+  icon?: ReactNode
   onClick: () => void
   /** Small in-row link, e.g. a fallback next to the main action. */
   link?: { label: string; title?: string; onClick: () => void }
@@ -89,19 +91,33 @@ export function MenuPopover({
 }
 
 function MenuRow({ item, onClose }: { item: MenuItem; onClose: () => void }): JSX.Element {
-  const body = item.hint ? (
-    <span className="card-menu-item">
+  const label = item.icon ? (
+    <span className="card-menu-label">
+      <span className="card-menu-icon" aria-hidden="true">
+        {item.icon}
+      </span>
       <span>{item.label}</span>
-      <span className="card-menu-hint">{item.hint}</span>
     </span>
   ) : (
     item.label
+  )
+  const body = item.hint ? (
+    <span className="card-menu-item">
+      {item.icon ? label : <span>{label}</span>}
+      <span className="card-menu-hint">{item.hint}</span>
+    </span>
+  ) : (
+    label
   )
   const main = (
     <button
       type="button"
       role="menuitem"
-      className={item.link ? 'card-menu-main' : item.active ? 'is-active' : undefined}
+      className={
+        [item.link ? 'card-menu-main' : item.active ? 'is-active' : '', item.danger ? 'is-danger' : '']
+          .filter(Boolean)
+          .join(' ') || undefined
+      }
       title={item.title}
       disabled={item.disabled}
       onClick={() => {

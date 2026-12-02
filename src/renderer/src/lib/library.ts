@@ -22,6 +22,7 @@ import {
   latestInstalledLibraryFile,
   libraryFileVersion,
   mergeVersionPlayStats,
+  pendingUpdateLibraryFile,
   versionPlayStatsFromFiles,
   type LatestInstalledHint
 } from '@shared/updates'
@@ -35,6 +36,11 @@ export type GameLibraryStatus = {
   installPercent: number | null
   uninstalling: boolean
   hasSaves: boolean
+  installedIds: string[]
+  diskFileIds: string[]
+  latestInstalledId: string | null
+  pendingInstallId: string | null
+  pendingInstallVersion: string | null
 }
 
 export type LibraryGame = {
@@ -105,7 +111,9 @@ export function summarizeLibrary(
   const versionHints = versionHintByThread(hints)
   const result = new Map<number, GameLibraryStatus>()
   for (const [threadId, items] of byThread) {
-    const latest = latestInstalledLibraryFile(items, versionHints.get(threadId))
+    const hint = versionHints.get(threadId)
+    const latest = latestInstalledLibraryFile(items, hint)
+    const pending = pendingUpdateLibraryFile(items, latest, hint?.catalogVersion)
     const status: GameLibraryStatus = {
       hasArchive: items.some(
         (file) => file.hasArchive && isInstallableLibraryPackage(file.packageTags)
@@ -115,7 +123,16 @@ export function summarizeLibrary(
       engine: items.find((file) => file.engine)?.engine || null,
       installPercent: items.find((file) => file.installPercent != null)?.installPercent ?? null,
       uninstalling: items.some((file) => file.uninstalling),
-      hasSaves: false
+      hasSaves: false,
+      installedIds: items
+        .filter((file) => file.isInstalled && isInstallableLibraryPackage(file.packageTags))
+        .map((file) => file.id),
+      diskFileIds: items
+        .filter((file) => file.hasArchive || file.isInstalled)
+        .map((file) => file.id),
+      latestInstalledId: latest?.id ?? null,
+      pendingInstallId: pending?.id ?? null,
+      pendingInstallVersion: pending ? libraryFileVersion(pending) || pending.version || null : null
     }
     if (
       status.hasArchive ||
@@ -209,7 +226,12 @@ const EMPTY_SAVE_STATUS: GameLibraryStatus = {
   engine: null,
   installPercent: null,
   uninstalling: false,
-  hasSaves: true
+  hasSaves: true,
+  installedIds: [],
+  diskFileIds: [],
+  latestInstalledId: null,
+  pendingInstallId: null,
+  pendingInstallVersion: null
 }
 
 export function saveThreadIds(folders: IdentifiedSaveFolder[]): Set<number> {

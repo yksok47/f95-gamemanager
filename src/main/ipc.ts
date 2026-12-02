@@ -1484,7 +1484,7 @@ export function registerIpc(): void {
 
   ipcMain.handle('library:stop', async (_event, id: string) => {
     try {
-      await stopPlaySession(String(id))
+      stopPlaySession(String(id))
       return listPlaySessions()
     } catch (error) {
       throw toIpcError(error)

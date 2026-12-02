@@ -18,4 +18,9 @@ describe('compareGameVersions', () => {
     expect(compareGameVersions('v0.17', '0.17')).toBe(0)
     expect(compareGameVersions('0.4.5a', '0.4.5b')).toBeLessThan(0)
   })
+
+  test('compares numbers before differing labels', () => {
+    expect(compareGameVersions('S3 Ch.9 v0.39', 'S3E8v0.38')).toBeGreaterThan(0)
+    expect(compareGameVersions('S3E8v0.38', 'S3 Ch.9 v0.39')).toBeLessThan(0)
+  })
 })

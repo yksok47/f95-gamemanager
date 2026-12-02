@@ -7,7 +7,7 @@ type FollowButtonProps = {
   variant?: 'compact' | 'modal'
 }
 
-function EyeOpenIcon(): JSX.Element {
+export function EyeOpenIcon(): JSX.Element {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path
@@ -22,7 +22,7 @@ function EyeOpenIcon(): JSX.Element {
   )
 }
 
-function EyeClosedIcon(): JSX.Element {
+export function EyeClosedIcon(): JSX.Element {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path
@@ -36,7 +36,7 @@ function EyeClosedIcon(): JSX.Element {
   )
 }
 
-function EyeSlashIcon(): JSX.Element {
+export function EyeSlashIcon(): JSX.Element {
   return (
     <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path

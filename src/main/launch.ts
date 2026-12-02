@@ -280,6 +280,7 @@ function spawnDetached(file: string, cwd: string): number {
   const child = script
     ? spawn('/bin/sh', [file], { cwd, detached: true, stdio: 'ignore' })
     : spawn(file, [], { cwd, detached: true, stdio: 'ignore', windowsHide: false })
+  child.on('error', (error) => console.warn('Game process error', error))
   if (!child.pid) {
     throw new Error('The game did not start.')
   }
@@ -299,6 +300,7 @@ function spawnSandboxed(sandbox: SandboxieLaunch, file: string, cwd: string): nu
     stdio: 'ignore',
     windowsHide: false
   })
+  child.on('error', (error) => console.warn('Sandboxie process error', error))
   if (!child.pid) {
     throw new Error('Sandboxie did not start the game.')
   }
@@ -319,11 +321,14 @@ export async function launchExecutable(
     return { pid: spawnSandboxed(sandbox, target.file, target.cwd) }
   }
   if (process.platform === 'win32') {
-    try {
-      return { pid: await startWindowsProcess(target.file, target.cwd) }
-    } catch (error) {
-      console.warn('Start-Process launch failed, falling back to spawn', error)
+    if (/\.exe$/i.test(target.file)) {
+      try {
+        return { pid: spawnDetached(target.file, target.cwd) }
+      } catch (error) {
+        console.warn('Direct launch failed, falling back to Start-Process', error)
+      }
     }
+    return { pid: await startWindowsProcess(target.file, target.cwd) }
   }
   return { pid: spawnDetached(target.file, target.cwd) }
 }

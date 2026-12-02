@@ -38,7 +38,13 @@ import {
 } from './launch'
 import { rebasePendingImportPaths } from './library-import'
 import { getAppPaths } from './paths'
-import { startPlaySession, getPlaySession, hasPlaySessionUnder, stopPlaySession } from './play-sessions'
+import {
+  startPlaySession,
+  getPlaySession,
+  hasPlaySessionUnder,
+  stopPlaySession,
+  waitForPlaySessionStop
+} from './play-sessions'
 import { listProcessExecutables, killProcessesUnder, pathIsInside } from './processes'
 import { ensureRenpyOptionsForLibraryFile } from './renpy/options-prefs'
 import { gameDirFromRoot } from './renpy/scan'
@@ -1292,11 +1298,28 @@ export function latestInstalledFile(
   return latestInstalledLibraryFile(files, hint)
 }
 
-export async function playGameFile(
+const launching = new Map<string, Promise<GameLibraryFile>>()
+
+export function playGameFile(
   id: string,
   parent?: BrowserWindow | null,
   engineHint?: string
 ): Promise<GameLibraryFile> {
+  const pending = launching.get(id)
+  if (pending) return pending
+  const task = launchGameFile(id, parent, engineHint).finally(() => {
+    if (launching.get(id) === task) launching.delete(id)
+  })
+  launching.set(id, task)
+  return task
+}
+
+async function launchGameFile(
+  id: string,
+  parent?: BrowserWindow | null,
+  engineHint?: string
+): Promise<GameLibraryFile> {
+  await waitForPlaySessionStop(id)
   const file = await requireInstalled(id)
   const hinted = normalizeEngine(engineHint)
   if (hinted && !file.engine) {
@@ -1514,7 +1537,8 @@ export async function uninstallGameFile(id: string): Promise<GameLibraryFile> {
   installing.set(id, { kind: 'uninstall', percent: 0 })
   broadcast()
   try {
-    await stopPlaySession(id)
+    stopPlaySession(id)
+    await waitForPlaySessionStop(id)
     const installPath = file.installPath
     if (installPath) await killProcessesUnder(installPath)
     await syncRpgMakerForFile(file, 'backup')
@@ -1561,7 +1585,8 @@ export async function removeGameVersion(id: string): Promise<GameLibraryFile[]> 
   installing.set(id, { kind: 'uninstall', percent: 0 })
   broadcast()
   try {
-    await stopPlaySession(id)
+    stopPlaySession(id)
+    await waitForPlaySessionStop(id)
     const removedHash = file.hash
     const installPath = file.installPath
     if (installPath) await killProcessesUnder(installPath)

@@ -26,6 +26,7 @@ type HtmlPlayHooks = {
 }
 
 const sessions = new Map<string, PlaySession>()
+const stopping = new Map<string, Promise<void>>()
 let htmlHooks: HtmlPlayHooks | null = null
 
 export function setHtmlPlayHooks(hooks: HtmlPlayHooks): void {
@@ -37,6 +38,7 @@ const GONE_GRACE_MS = 5_000
 const POLL_MS = 2_000
 
 let timer: ReturnType<typeof setInterval> | null = null
+let polling = false
 
 function now(): number {
   return Date.now()
@@ -108,15 +110,30 @@ async function flushSession(session: PlaySession, until = now()): Promise<void> 
   await backupHtmlSaves(session)
 }
 
-async function endSession(fileId: string): Promise<void> {
-  const session = sessions.get(fileId)
-  if (!session) return
-  sessions.delete(fileId)
-  await flushSession(session)
+async function wrapUpSession(session: PlaySession, until: number): Promise<void> {
+  await flushSession(session, until)
   await backupRpgMakerSaves(session, false)
   await backupHtmlSaves(session)
   await syncCloudSaves(session.threadId)
+}
+
+function trackStopping(fileId: string, task: Promise<void>): Promise<void> {
+  const tracked = task
+    .catch((error) => console.warn('Play session shutdown failed', error))
+    .finally(() => {
+      if (stopping.get(fileId) === tracked) stopping.delete(fileId)
+    })
+  stopping.set(fileId, tracked)
+  return tracked
+}
+
+function endSession(fileId: string): Promise<void> {
+  const session = sessions.get(fileId)
+  if (!session) return Promise.resolve()
+  const until = now()
+  sessions.delete(fileId)
   broadcast()
+  return trackStopping(fileId, wrapUpSession(session, until))
 }
 
 async function adoptInstallProcess(session: PlaySession): Promise<boolean> {
@@ -132,6 +149,7 @@ async function adoptInstallProcess(session: PlaySession): Promise<boolean> {
 async function poll(): Promise<void> {
   const stamp = now()
   for (const session of [...sessions.values()]) {
+    if (sessions.get(session.fileId) !== session) continue
     const alive =
       session.kind === 'html'
         ? Boolean(htmlHooks?.isOpen(session.fileId))
@@ -144,17 +162,18 @@ async function poll(): Promise<void> {
       if (!adopted) {
         session.missingSince ??= stamp
         if (stamp - session.missingSince >= GONE_GRACE_MS) {
-          await endSession(session.fileId)
+          void endSession(session.fileId)
           continue
         }
       }
     } else {
       session.missingSince ??= stamp
       if (stamp - session.missingSince >= GONE_GRACE_MS) {
-        await endSession(session.fileId)
+        void endSession(session.fileId)
         continue
       }
     }
+    if (sessions.get(session.fileId) !== session) continue
     if (stamp - session.flushedAt >= FLUSH_EVERY_MS) {
       await flushSession(session, stamp)
     }
@@ -165,7 +184,13 @@ async function poll(): Promise<void> {
 function ensureTimer(): void {
   if (timer) return
   timer = setInterval(() => {
-    void poll().catch((error) => console.warn('Play session poll failed', error))
+    if (polling) return
+    polling = true
+    void poll()
+      .catch((error) => console.warn('Play session poll failed', error))
+      .finally(() => {
+        polling = false
+      })
   }, POLL_MS)
   timer.unref()
 }
@@ -222,20 +247,30 @@ export async function finishPlaySession(fileId: string): Promise<void> {
   await endSession(fileId)
 }
 
-export async function stopPlaySession(fileId: string): Promise<void> {
+export async function waitForPlaySessionStop(fileId: string): Promise<void> {
+  await stopping.get(fileId)
+}
+
+async function terminateSession(session: PlaySession, until: number): Promise<void> {
+  if (session.kind === 'html') {
+    await htmlHooks?.close(session.fileId)
+  } else {
+    await Promise.all([killProcessTree(session.pid), killProcessesUnder(session.installPath)])
+  }
+  await wrapUpSession(session, until)
+}
+
+export function stopPlaySession(fileId: string): void {
   const session = sessions.get(fileId)
   if (!session) return
-  if (session.kind === 'html') {
-    await htmlHooks?.close(fileId)
-    await endSession(fileId)
-    return
-  }
-  await killProcessTree(session.pid)
-  await killProcessesUnder(session.installPath)
-  await endSession(fileId)
+  const until = now()
+  sessions.delete(fileId)
+  broadcast()
+  void trackStopping(fileId, terminateSession(session, until))
 }
 
 export async function flushPlaySessions(): Promise<void> {
+  await Promise.all([...stopping.values()])
   const threadIds = [...new Set([...sessions.values()].map((session) => session.threadId))]
   for (const session of sessions.values()) {
     await flushSession(session)

@@ -96,6 +96,8 @@ export function engineFromTitle(title: string): string {
 export function compareGameVersions(a: string, b: string): number {
   const left = versionParts(a)
   const right = versionParts(b)
+  const byNumbers = compareNumbers(numericParts(left), numericParts(right))
+  if (byNumbers) return byNumbers
   const count = Math.max(left.length, right.length)
   for (let index = 0; index < count; index += 1) {
     const av = left[index] ?? { n: 0, s: '' }
@@ -103,6 +105,19 @@ export function compareGameVersions(a: string, b: string): number {
     if (av.n !== bv.n) return av.n - bv.n
     const text = av.s.localeCompare(bv.s, undefined, { sensitivity: 'base' })
     if (text) return text
+  }
+  return 0
+}
+
+function numericParts(parts: Array<{ n: number; s: string }>): number[] {
+  return parts.filter((part) => !part.s).map((part) => part.n)
+}
+
+function compareNumbers(left: number[], right: number[]): number {
+  const count = Math.max(left.length, right.length)
+  for (let index = 0; index < count; index += 1) {
+    const diff = (left[index] ?? 0) - (right[index] ?? 0)
+    if (diff) return diff
   }
   return 0
 }

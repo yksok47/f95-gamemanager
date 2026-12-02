@@ -2,6 +2,15 @@
 
 To publish a release, add a section for the new version at the top of this file (`## 1.12.0 - YYYY-MM-DD`) and push it to `master`. The release workflow tags the version, builds every platform, and uses the section as the release notes.
 
+## 1.14.2 - 2026-12-02
+
+- Game cards have a "More actions" menu: download, install or update to the newest version, choose a download, add to or remove from your roster, ignore, uninstall or remove the game from disk
+- Change a followed game's rarity straight from its card
+- Stopping a game is instant: the button updates right away, and saves are backed up and synced in the background
+- Games start faster on Windows, and the game page shows "Starting…" while a game launches
+- Clicking Play twice no longer starts the game twice
+- Newer versions are recognised when a game renames its versions, e.g. "S3 Ch.9 v0.39" is now newer than "S3E8v0.38"
+
 ## 1.14.1 - 2026-12-02
 
 - Downloads work with F95zone's new timed download page: the app waits out the countdown in the background, and the download button shows how many seconds are left

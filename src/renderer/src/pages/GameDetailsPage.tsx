@@ -10,7 +10,6 @@ import type {
   GameRarity,
   GameSummary,
   InstalledPatchRef,
-  PackageTagHint,
   ThreadDetails,
   ThreadReview,
   VersionPlayStat,
@@ -19,14 +18,10 @@ import type {
 } from '@shared/types'
 import {
   CONTENT_KIND_BY_ID,
-  CONTENT_KIND_IDS,
   CONTENT_KIND_LABELS,
   LIBRARY_FILE_SECTION_ORDER,
-  OS_KIND_IDS,
   TAG_TIER_RANK,
-  contentKindRequiresVersion,
   isInstallableLibraryPackage,
-  osKindFromNavigator,
   renpyOverlayKind,
   renpyOverlayLabel,
   type ContentKind,
@@ -38,7 +33,6 @@ import {
   type P2pTransferProgress,
   type ThreadDownloadMetadata
 } from '@shared/p2p'
-import { sourceLinksFor } from '@shared/download-links'
 import { engineKind, isHtmlPlayableEngine, normalizeEngine } from '@shared/engines'
 import { engineFromPrefixIds, gameStatusFlags } from '@shared/prefixes'
 import {
@@ -98,6 +92,7 @@ import { startingLabel, startingTitle, useGateCountdown } from '../lib/gate-coun
 import { applyDownloadMetadata } from '../lib/download-metadata'
 import { countDownloadMirrors, defaultPlatformFilter } from '../lib/download-layout'
 import { flagCountsOf, trustSignal } from '../lib/p2p-trust'
+import { HOST_OS, downloadEntryContext } from '../lib/quick-download'
 import { listHeaderDownloadPicks, mirrorTitle, type DownloadPick } from '../lib/download-picks'
 import {
   DEFAULT_DOWNLOAD_PROVIDER_ORDER,
@@ -130,11 +125,6 @@ import {
   writeDetailsSession,
   type DetailsModalTab
 } from '../lib/details-session-cache'
-
-const HOST_OS =
-  typeof navigator === 'undefined'
-    ? null
-    : osKindFromNavigator(navigator.platform, navigator.userAgent)
 
 type DetailsTab = DetailsModalTab
 
@@ -196,19 +186,6 @@ function engineFromFields(fields?: Array<{ label: string; value: string }>): str
 
 function fileName(path: string): string {
   return path.split(/[/\\]/).pop() || path
-}
-
-function packageHintFromEntry(entry: DownloadEntry, fallbackVersion: string): PackageTagHint | undefined {
-  const os = [...new Set(entry.systems.map((system) => OS_KIND_IDS[system]))].sort((a, b) => a - b)
-  const contentKind = CONTENT_KIND_IDS[entry.contentType]
-  if (!Number.isFinite(contentKind)) return undefined
-  // Only invent a version prefill when the kind requires one; optional kinds stay blank.
-  // Always keep contentKind even when OS/version are empty (e.g. uncensor with no metadata).
-  const fromEntry = (entry.version || '').trim()
-  const version =
-    fromEntry ||
-    (contentKindRequiresVersion(contentKind) ? (fallbackVersion || '').trim() : '')
-  return { os, contentKind, version }
 }
 
 function libraryFileContentKind(file: GameLibraryFile): ContentKind {
@@ -363,6 +340,7 @@ function GameDetailsPage({
   const [removeAllBusy, setRemoveAllBusy] = useState(false)
   const [updateInstallBusy, setUpdateInstallBusy] = useState(false)
   const [startingUrl, setStartingUrl] = useState<string | null>(null)
+  const [launchingId, setLaunchingId] = useState<string | null>(null)
   const [tagEditFile, setTagEditFile] = useState<GameLibraryFile | null>(null)
   const [tagEditBusy, setTagEditBusy] = useState(false)
   const [versionManagerOpen, setVersionManagerOpen] = useState(false)
@@ -1397,20 +1375,7 @@ function GameDetailsPage({
       await downloadFromPeers(url, url.slice('p2p:'.length))
       return
     }
-    const mirrorUrls = entry
-      ? (entry.mirrors.some((mirror) => mirror.url === url)
-          ? entry.mirrors
-          : (entry.parts.find((part) => part.mirrors.some((mirror) => mirror.url === url))?.mirrors ?? [])
-        ).map((mirror) => mirror.url)
-      : []
-    const sourceLinks = entry ? sourceLinksFor(url, mirrorUrls) : []
-    const packageHint = entry ? packageHintFromEntry(entry, version) : undefined
-    const entryVersion = (entry?.version || '').trim()
-    const requiresVersion =
-      entry != null && contentKindRequiresVersion(CONTENT_KIND_IDS[entry.contentType])
-    const contextVersion = entry
-      ? entryVersion || (requiresVersion ? version : '')
-      : version
+    const entryContext = downloadEntryContext(url, entry, version)
     const skipConnector = Boolean(options?.skipConnector)
     const clickedMirror = entry
       ? [...entry.mirrors, ...entry.parts.flatMap((part) => part.mirrors)].find(
@@ -1426,7 +1391,6 @@ function GameDetailsPage({
         {
           threadId: summary.threadId,
           title,
-          version: contextVersion,
           engine,
           creator,
           coverUrl: coverUrl || summary.coverUrl,
@@ -1439,8 +1403,7 @@ function GameDetailsPage({
           timestamp: summary.timestamp,
           updatedAt: summary.updatedAt,
           screens: summary.screens,
-          packageHint,
-          ...(sourceLinks.length ? { sourceLinks } : {})
+          ...entryContext
         },
         options?.download || skipConnector
           ? { download: Boolean(options?.download), skipConnector }
@@ -1572,18 +1535,26 @@ function GameDetailsPage({
   }
 
   async function playFile(id: string): Promise<void> {
+    if (launchingId) return
+    setLaunchingId(id)
     try {
       await window.api.library.play(id, engine)
     } catch (err) {
       notifyCaught(err, 'Could not start the game.')
+    } finally {
+      setLaunchingId(null)
     }
   }
 
   async function playLatest(): Promise<void> {
+    if (launchingId || !latestInstalled) return
+    setLaunchingId(latestInstalled.id)
     try {
       await window.api.library.playLatest(summary.threadId, engine)
     } catch (err) {
       notifyCaught(err, 'Could not start the game.')
+    } finally {
+      setLaunchingId(null)
     }
   }
 
@@ -2208,8 +2179,15 @@ function GameDetailsPage({
                   </button>
                 ) : null}
                 {latestInstalled && !sessionFor(latestInstalled.id) && !libraryFileBusy(latestInstalled) ? (
-                  <button className="primary-btn" type="button" onClick={() => void playLatest()}>
-                    Play{latestInstalledVersion ? ` ${latestInstalledVersion}` : ''}
+                  <button
+                    className="primary-btn"
+                    type="button"
+                    disabled={Boolean(launchingId)}
+                    onClick={() => void playLatest()}
+                  >
+                    {launchingId === latestInstalled.id
+                      ? 'Starting…'
+                      : `Play${latestInstalledVersion ? ` ${latestInstalledVersion}` : ''}`}
                   </button>
                 ) : null}
                 {latestInstalled &&
@@ -2686,9 +2664,10 @@ function GameDetailsPage({
                                 <button
                                   className="primary-btn"
                                   type="button"
+                                  disabled={Boolean(launchingId)}
                                   onClick={() => void playFile(file.id)}
                                 >
-                                  Play
+                                  {launchingId === file.id ? 'Starting…' : 'Play'}
                                 </button>
                               ) : null
                             ) : null}

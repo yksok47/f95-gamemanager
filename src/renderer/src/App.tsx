@@ -4,6 +4,7 @@ import type {
   AuthSession,
   CatalogGame,
   DownloadRecord,
+  GameDetailsTab,
   GameRarity,
   GameSummary,
   LoginResult,
@@ -48,6 +49,8 @@ import { AuthModeProvider } from './lib/auth-mode'
 import SettingsPage from './pages/SettingsPage'
 import { isActiveDownload, isActiveP2pDownload, collectThreadDownloads } from './lib/downloads'
 import { DownloadProgressProvider } from './lib/download-progress'
+import { CardActionsProvider, type CardActions } from './lib/card-actions'
+import { quickDownload } from './lib/quick-download'
 import { useLibraryByThread, useLibraryReady, type LibraryGame } from './lib/library'
 import { toCatalogGame } from './lib/catalog-game'
 import { syncOpenDetailThreads } from './lib/details-session-cache'
@@ -258,7 +261,7 @@ export default function App(): JSX.Element {
   const activeThreadId = activeWindowId(visibleThreadIds)
   const [detailsOpenTab, setDetailsOpenTab] = useState<{
     threadId: number
-    tab: StorageOpenTab
+    tab: GameDetailsTab
     key: number
   } | null>(null)
   const [ignoredThreadIds, setIgnoredThreadIds] = useState<Set<number>>(() => new Set())
@@ -693,6 +696,21 @@ export default function App(): JSX.Element {
     })
   }, [])
 
+  const cardActions = useMemo<CardActions>(
+    () => ({
+      setRarity: handleSetRarity,
+      setIgnored: async (threadId, ignored) => {
+        const next = await window.api.threads.setIgnored(threadId, ignored)
+        handleIgnoredChange(threadId, next)
+      },
+      showDetailsTab: (threadId, tab) => {
+        setDetailsOpenTab({ threadId, tab, key: Date.now() })
+      },
+      downloadLatest: (game) => quickDownload(game, settings.downloadProviderOrder)
+    }),
+    [handleSetRarity, handleIgnoredChange, settings.downloadProviderOrder]
+  )
+
   const openDetailsWindow = useCallback((game: GameSummary, tab?: StorageOpenTab) => {
     setDetailsWindows((windows) => {
       const index = windows.findIndex((item) => item.threadId === game.threadId)
@@ -841,6 +859,7 @@ export default function App(): JSX.Element {
     <AuthModeProvider signedIn={!guest} requestSignIn={handleSignIn}>
     <div className={view !== 'downloads' && activeDownloadCount ? 'app-shell app-shell-dock' : 'app-shell'}>
       <DownloadProgressProvider value={pendingDownloads}>
+      <CardActionsProvider value={cardActions}>
       <FilePickHost />
       <AppNav
         view={view}
@@ -1113,6 +1132,7 @@ export default function App(): JSX.Element {
           onStopP2p={(id) => void handleStopP2p(id)}
         />
       )}
+      </CardActionsProvider>
       </DownloadProgressProvider>
     </div>
     </AuthModeProvider>

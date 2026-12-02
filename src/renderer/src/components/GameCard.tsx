@@ -8,6 +8,7 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from "react";
+import { GAME_RARITIES } from "@shared/types";
 import type {
   CatalogGame,
   CatalogPrefix,
@@ -27,13 +28,18 @@ import {
   latestKnownVersion,
 } from "@shared/updates";
 import EngineBadge from "./EngineBadge";
-import FollowButton from "./FollowButton";
+import { EyeClosedIcon, EyeOpenIcon, EyeSlashIcon } from "./FollowButton";
+import { confirm } from "./ConfirmDialog";
+import { notifyCaught } from "./ErrorNotifications";
+import { useCardActions } from "../lib/card-actions";
+import { useSignedIn } from "../lib/auth-mode";
 import { favoriteTagsOnGame, hatedTagsOnGame } from "../lib/favorites";
 import { useGameDownloadProgress } from "../lib/download-progress";
 import { saneLikeCount, saneViewCount } from "@shared/counts";
 import { formatCount, formatRating, ratingClass } from "../lib/format";
 import type { GameLibraryStatus } from "../lib/library";
 import LibraryPresenceIcons from "./LibraryPresenceIcons";
+import { MenuPopover, type MenuItem } from "./MenuPopover";
 
 type GameCardProps = {
   game: Pick<
@@ -82,6 +88,14 @@ type GameCardProps = {
   archived?: boolean;
 };
 
+type CardTask =
+  | "install"
+  | "update"
+  | "uninstall"
+  | "remove"
+  | "ignore"
+  | "download";
+
 function cardEngine(
   game: GameCardProps["game"],
   library: GameLibraryStatus | undefined,
@@ -123,6 +137,11 @@ function GameCard({
   >(null);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [starting, setStarting] = useState(false);
+  const [rarityAnchor, setRarityAnchor] = useState<HTMLElement | null>(null);
+  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
+  const [cardTask, setCardTask] = useState<CardTask | null>(null);
+  const cardActions = useCardActions();
+  const signedIn = useSignedIn();
   const coverRef = useRef<HTMLDivElement>(null);
   const tagsRef = useRef<HTMLDivElement>(null);
   const pressStart = useRef<{ x: number; y: number } | null>(null);
@@ -161,6 +180,36 @@ function GameCard({
     playedVersions: game.playedVersions,
   });
   const status = gameStatusFlags(game.prefixes, prefixCatalog);
+  const installed = Boolean(library?.isInstalled);
+  const pendingId = library?.pendingInstallId ?? null;
+  const pendingVersion = library?.pendingInstallVersion || game.version || "";
+  const libraryBusy =
+    library?.installPercent != null || Boolean(library?.uninstalling);
+  const canInstall = !installed && Boolean(pendingId);
+  const canUpdate = installed && updates.updateAvailable && Boolean(pendingId);
+  const canOpenDownloads = Boolean(onOpen && cardActions.showDetailsTab);
+  const canFetch =
+    signedIn &&
+    !download &&
+    Boolean(cardActions.downloadLatest || canOpenDownloads);
+  const canDownloadUpdate =
+    installed && updates.updateAvailable && !pendingId && canFetch;
+  const canDownloadNew =
+    !installed && !pendingId && !library?.hasArchive && canFetch;
+  const diskIds = library?.diskFileIds ?? [];
+  const showPlay = installed && Boolean(onPlay || playing);
+  const pillKind: "install" | "update" | "fetch-update" | "fetch" | null =
+    canInstall
+      ? "install"
+      : canUpdate
+        ? "update"
+        : canDownloadUpdate
+          ? "fetch-update"
+          : canDownloadNew
+            ? "fetch"
+            : null;
+  const setRarity =
+    subscribed && cardActions.setRarity ? cardActions.setRarity : undefined;
 
   useEffect(() => {
     coverErrorTries.current = 0;
@@ -195,6 +244,237 @@ function GameCard({
     } finally {
       setUpdateAction(null);
     }
+  }
+
+  async function runCardTask(
+    kind: CardTask,
+    task: () => Promise<void>,
+    failure: string,
+  ): Promise<void> {
+    if (cardTask) return;
+    setCardTask(kind);
+    try {
+      await task();
+    } catch (err) {
+      notifyCaught(err, failure);
+    } finally {
+      setCardTask(null);
+    }
+  }
+
+  function installPending(): void {
+    if (!pendingId) return;
+    void runCardTask(
+      "install",
+      async () => {
+        await window.api.library.install(pendingId, engine || undefined);
+      },
+      "Could not install that archive.",
+    );
+  }
+
+  function updateToPending(): void {
+    if (!pendingId) return;
+    const previousId = library?.latestInstalledId;
+    void runCardTask(
+      "update",
+      async () => {
+        await window.api.library.install(pendingId, engine || undefined);
+        if (!previousId || previousId === pendingId || playing) return;
+        try {
+          await window.api.library.uninstall(previousId);
+        } catch (err) {
+          notifyCaught(
+            err,
+            "Updated, but the previous version could not be removed.",
+          );
+        }
+      },
+      "Could not install the update.",
+    );
+  }
+
+  function openDownloads(): void {
+    onOpen?.();
+    cardActions.showDetailsTab?.(game.threadId, "downloads");
+  }
+
+  function downloadNow(): void {
+    const downloadLatest = cardActions.downloadLatest;
+    if (!downloadLatest) {
+      openDownloads();
+      return;
+    }
+    void runCardTask(
+      "download",
+      async () => {
+        const started = await downloadLatest({
+          threadId: game.threadId,
+          title: game.title,
+          version: game.version || "",
+          engine: engine || undefined,
+          creator: game.creator,
+          coverUrl: game.coverUrl,
+          rating: game.rating,
+          likes: game.likes,
+          views: game.views,
+          prefixes: game.prefixes,
+          tags: game.tags,
+          timestamp: game.timestamp,
+          updatedAt: game.updatedAt,
+          screens: game.screens,
+        });
+        if (!started) openDownloads();
+      },
+      "Could not start that download.",
+    );
+  }
+
+  async function removeFromDisk(): Promise<void> {
+    if (!diskIds.length) return;
+    const ok = await confirm({
+      title: "Remove from disk",
+      message:
+        diskIds.length > 1
+          ? `Delete all ${diskIds.length} downloaded versions of ${game.title}, both the archives and the installed folders? This cannot be undone.`
+          : `Delete ${game.title} from disk, both the archive and the installed folder? This cannot be undone.`,
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
+    await runCardTask(
+      "remove",
+      async () => {
+        for (const id of diskIds) await window.api.library.removeVersion(id);
+      },
+      "Could not remove that game from disk.",
+    );
+  }
+
+  async function uninstallAll(): Promise<void> {
+    const ids = library?.installedIds ?? [];
+    if (!ids.length) return;
+    const ok = await confirm({
+      title: "Uninstall game",
+      message:
+        ids.length > 1
+          ? `Uninstall all ${ids.length} installed versions of ${game.title}? The extracted folders will be deleted; downloaded archives are kept.`
+          : `Uninstall ${game.title}? The extracted folder will be deleted; downloaded archives are kept.`,
+      confirmLabel: "Uninstall",
+      danger: true,
+    });
+    if (!ok) return;
+    await runCardTask(
+      "uninstall",
+      async () => {
+        for (const id of ids) await window.api.library.uninstall(id);
+      },
+      "Could not uninstall that game.",
+    );
+  }
+
+  async function ignoreGame(): Promise<void> {
+    const setIgnored = cardActions.setIgnored;
+    if (!setIgnored) return;
+    const ok = await confirm({
+      title: "Ignore game",
+      message: `Ignore ${game.title} on F95zone? It will be hidden from your lists. You can unignore it in Settings.`,
+      confirmLabel: "Ignore",
+      danger: true,
+    });
+    if (!ok) return;
+    await runCardTask(
+      "ignore",
+      () => setIgnored(game.threadId, true),
+      "Could not ignore this game.",
+    );
+  }
+
+  const moreItems: MenuItem[] = [];
+  if (onToggleRoster) {
+    moreItems.push({
+      id: "roster",
+      label: inRoster ? "Remove from roster" : "Add to roster",
+      icon: <RosterIcon inRoster={inRoster} />,
+      disabled: updateAction !== null,
+      onClick: () => void runUpdateAction("roster", onToggleRoster),
+    });
+  }
+  if (canInstall) {
+    moreItems.push({
+      id: "install",
+      label: pendingVersion ? `Install ${pendingVersion}` : "Install",
+      icon: <InstallGlyph />,
+      disabled: libraryBusy || cardTask !== null,
+      onClick: installPending,
+    });
+  }
+  if (canUpdate) {
+    moreItems.push({
+      id: "update",
+      label: pendingVersion ? `Update to ${pendingVersion}` : "Install update",
+      icon: <UpdateGlyph />,
+      disabled: libraryBusy || cardTask !== null,
+      onClick: updateToPending,
+    });
+  }
+  if (canDownloadUpdate || canDownloadNew) {
+    moreItems.push({
+      id: "download",
+      label: canDownloadUpdate
+        ? game.version
+          ? `Download update ${game.version}`
+          : "Download update"
+        : game.version
+          ? `Download ${game.version}`
+          : "Download",
+      icon: <DownloadGlyph />,
+      disabled: cardTask !== null,
+      onClick: downloadNow,
+    });
+  }
+  if (canOpenDownloads) {
+    moreItems.push({
+      id: "downloads",
+      label: "Choose download…",
+      icon: <ListGlyph />,
+      onClick: openDownloads,
+    });
+  }
+  if (installed && library?.installedIds.length) {
+    moreItems.push({
+      id: "uninstall",
+      label: "Uninstall",
+      icon: <UninstallGlyph />,
+      danger: true,
+      disabled: playing || libraryBusy || cardTask !== null,
+      title: playing ? "Stop the game before uninstalling" : undefined,
+      onClick: () => void uninstallAll(),
+    });
+  }
+  if (diskIds.length) {
+    moreItems.push({
+      id: "remove",
+      label: "Remove from disk",
+      hint: installed && library?.hasArchive ? "game + archive" : undefined,
+      icon: <RemoveGlyph />,
+      danger: true,
+      disabled: playing || libraryBusy || cardTask !== null,
+      title: playing
+        ? "Stop the game before removing it"
+        : "Delete the downloaded archives and installed folders",
+      onClick: () => void removeFromDisk(),
+    });
+  }
+  if (signedIn && cardActions.setIgnored) {
+    moreItems.push({
+      id: "ignore",
+      label: "Ignore game",
+      icon: <IgnoreGlyph />,
+      danger: true,
+      disabled: cardTask !== null,
+      onClick: () => void ignoreGame(),
+    });
   }
 
   const coverSrc =
@@ -284,9 +564,10 @@ function GameCard({
   function onCardClick(event: MouseEvent): void {
     if (!onOpen) return;
     const target = event.target as HTMLElement;
+    if (!event.currentTarget.contains(target)) return;
     if (
       target.closest(
-        "button, select, a, label, .library-badge, .play-badge, .library-presence-badge, .archive-badge, .archived-thread-badge, .saves-badge, .cover-update-badge, .update-chip, .card-update-actions, .card-tile-action",
+        "button, select, a, label, .library-badge, .play-badge, .library-presence-badge, .archive-badge, .archived-thread-badge, .saves-badge, .cover-update-badge, .update-chip, .card-update-actions, .card-tile-action, .card-actions, .cover-action-pill",
       )
     )
       return;
@@ -402,126 +683,323 @@ function GameCard({
           ) : null}
           <EngineBadge name={engine} />
         </div>
-        <FollowButton subscribed={subscribed} onToggle={onToggle} />
-      </div>
-      {library?.isInstalled && (onPlay || playing) ? (
-        <div className="cover-bl">
+        <div
+          className={[
+            "card-actions",
+            rarityAnchor || moreAnchor ? "is-open" : "",
+            subscribed || inRoster || (setRarity && rarity !== "regular")
+              ? ""
+              : "is-quiet",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+        >
+          {setRarity ? (
+            <button
+              className={[
+                "card-action-btn card-action-rarity",
+                `rarity-tone-${rarity}`,
+                rarity === "regular" ? "is-idle" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              type="button"
+              title={`Rarity: ${rarityLabel(rarity)}`}
+              aria-label={`Rarity: ${rarityLabel(rarity)}. Change rarity`}
+              aria-haspopup="menu"
+              aria-expanded={rarityAnchor != null}
+              onClick={(event) => {
+                event.stopPropagation();
+                const anchor = event.currentTarget;
+                setMoreAnchor(null);
+                setRarityAnchor((open) => (open ? null : anchor));
+              }}
+            >
+              <GemGlyph />
+            </button>
+          ) : null}
+          {onToggleRoster ? (
+            <button
+              className={
+                inRoster
+                  ? "card-action-btn card-action-roster is-on"
+                  : "card-action-btn card-action-roster is-idle"
+              }
+              type="button"
+              disabled={updateAction !== null}
+              aria-pressed={inRoster}
+              title={inRoster ? "In roster · click to remove" : "Add to roster"}
+              aria-label={inRoster ? "Remove from roster" : "Add to roster"}
+              onClick={(event) => {
+                event.stopPropagation();
+                void runUpdateAction("roster", onToggleRoster);
+              }}
+            >
+              {updateAction === "roster" ? (
+                <span className="card-tile-action-busy" aria-hidden="true" />
+              ) : (
+                <RosterIcon inRoster={inRoster} />
+              )}
+              {inRoster ? null : (
+                <span className="card-action-label">Roster</span>
+              )}
+            </button>
+          ) : null}
           <button
-            className={[
-              "play-badge",
-              starting ? "is-starting" : "",
-              playing ? "is-stop" : "",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-            type="button"
-            disabled={starting}
-            title={
-              starting
-                ? "Starting…"
-                : playing
-                  ? "Stop"
-                  : library.installedVersion
-                    ? `Play ${library.installedVersion}`
-                    : "Play"
+            className={
+              subscribed
+                ? "card-action-btn card-action-follow is-on"
+                : "card-action-btn card-action-follow is-idle"
             }
+            type="button"
+            aria-pressed={subscribed}
+            title={subscribed ? "Following · click to unfollow" : "Follow"}
+            aria-label={subscribed ? "Unfollow" : "Follow"}
             onClick={(event) => {
               event.stopPropagation();
-              if (starting) return;
-              if (playing) {
-                void onStop?.();
-                return;
-              }
-              if (!onPlay) return;
-              setStarting(true);
-              void Promise.resolve(onPlay()).catch(() => {
-                setStarting(false);
-              });
+              onToggle();
             }}
           >
-            {starting ? (
-              <svg
-                className="play-badge-spinner"
-                viewBox="0 0 16 16"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="8"
-                  cy="8"
-                  r="5.5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeOpacity="0.28"
-                  strokeWidth="2"
-                />
-                <path
-                  d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-              </svg>
-            ) : playing ? (
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <rect
-                  x="4"
-                  y="4"
-                  width="8"
-                  height="8"
-                  rx="1.2"
-                  fill="currentColor"
-                />
-              </svg>
-            ) : (
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path fill="currentColor" d="M4.2 2.8v10.4L13.4 8z" />
-              </svg>
-            )}
-            <span className="sr-only">
-              {starting ? "Starting" : playing ? "Stop" : "Play"}
+            <span className="follow-icon" aria-hidden="true">
+              <span className="follow-icon-default">
+                {subscribed ? <EyeOpenIcon /> : <EyeClosedIcon />}
+              </span>
+              <span className="follow-icon-hover">
+                {subscribed ? <EyeSlashIcon /> : <EyeOpenIcon />}
+              </span>
             </span>
           </button>
+          {moreItems.length ? (
+            <button
+              className="card-action-btn card-action-more is-idle"
+              type="button"
+              title="More actions"
+              aria-label="More actions"
+              aria-haspopup="menu"
+              aria-expanded={moreAnchor != null}
+              onClick={(event) => {
+                event.stopPropagation();
+                const anchor = event.currentTarget;
+                setRarityAnchor(null);
+                setMoreAnchor((open) => (open ? null : anchor));
+              }}
+            >
+              {cardTask === "uninstall" ||
+              cardTask === "remove" ||
+              cardTask === "ignore" ? (
+                <span className="card-tile-action-busy" aria-hidden="true" />
+              ) : (
+                <MoreGlyph />
+              )}
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {rarityAnchor && setRarity ? (
+        <MenuPopover
+          anchor={rarityAnchor}
+          className="rarity-menu"
+          header="Rarity"
+          onClose={() => setRarityAnchor(null)}
+          items={[...GAME_RARITIES].reverse().map((tier) => ({
+            id: tier,
+            label: rarityLabel(tier),
+            active: tier === rarity,
+            icon: <span className={`rarity-dot rarity-tone-${tier}`} />,
+            onClick: () => {
+              if (tier === rarity) return;
+              void setRarity(game.threadId, tier).catch((err) =>
+                notifyCaught(err, "Could not change rarity."),
+              );
+            },
+          }))}
+        />
+      ) : null}
+      {moreAnchor && moreItems.length ? (
+        <MenuPopover
+          anchor={moreAnchor}
+          className="card-more-menu"
+          header={game.title}
+          onClose={() => setMoreAnchor(null)}
+          items={moreItems}
+        />
+      ) : null}
+      {showPlay || pillKind ? (
+        <div className="cover-bl">
+          {showPlay ? (
+            <button
+              className={[
+                "play-badge",
+                starting ? "is-starting" : "",
+                playing ? "is-stop" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              type="button"
+              disabled={starting}
+              title={
+                starting
+                  ? "Starting…"
+                  : playing
+                    ? "Stop"
+                    : library?.installedVersion
+                      ? `Play ${library.installedVersion}`
+                      : "Play"
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+                if (starting) return;
+                if (playing) {
+                  void onStop?.();
+                  return;
+                }
+                if (!onPlay) return;
+                setStarting(true);
+                void Promise.resolve(onPlay()).catch(() => {
+                  setStarting(false);
+                });
+              }}
+            >
+              {starting ? (
+                <svg
+                  className="play-badge-spinner"
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
+                >
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="5.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeOpacity="0.28"
+                    strokeWidth="2"
+                  />
+                  <path
+                    d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              ) : playing ? (
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect
+                    x="4"
+                    y="4"
+                    width="8"
+                    height="8"
+                    rx="1.2"
+                    fill="currentColor"
+                  />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path fill="currentColor" d="M4.2 2.8v10.4L13.4 8z" />
+                </svg>
+              )}
+              <span className="play-badge-label">
+                {starting ? "Starting" : playing ? "Stop" : "Play"}
+              </span>
+            </button>
+          ) : null}
+          {pillKind ? (
+            <button
+              className={[
+                "cover-action-pill",
+                pillKind === "install" ? "is-install" : "",
+                pillKind === "update" || pillKind === "fetch-update"
+                  ? "is-update"
+                  : "",
+                pillKind === "fetch" ? "is-fetch" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              type="button"
+              disabled={libraryBusy || cardTask !== null}
+              title={
+                pillKind === "install"
+                  ? pendingVersion
+                    ? `Install ${pendingVersion}`
+                    : "Install the downloaded archive"
+                  : pillKind === "update"
+                    ? pendingVersion
+                      ? `Install update ${pendingVersion} (already downloaded)`
+                      : "Install the downloaded update"
+                    : pillKind === "fetch-update"
+                      ? game.version
+                        ? `Download update ${game.version}`
+                        : "Download the update"
+                      : game.version
+                        ? `Download ${game.version}`
+                        : "Download"
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+                if (pillKind === "install") installPending();
+                else if (pillKind === "update") updateToPending();
+                else downloadNow();
+              }}
+            >
+              {cardTask === "install" ||
+              cardTask === "update" ||
+              cardTask === "download" ? (
+                <span className="card-tile-action-busy" aria-hidden="true" />
+              ) : pillKind === "install" ? (
+                <InstallGlyph />
+              ) : pillKind === "update" ? (
+                <UpdateGlyph />
+              ) : (
+                <DownloadGlyph />
+              )}
+              <span>
+                {cardTask === "download"
+                  ? "Starting…"
+                  : pillKind === "install"
+                    ? "Install"
+                    : pillKind === "fetch"
+                      ? "Download"
+                      : "Update"}
+              </span>
+            </button>
+          ) : null}
         </div>
       ) : null}
       <div className="game-meta">
         <div className="game-title-row">
           <h2 className="game-title">{game.title}</h2>
-          {(game.version ||
-            (subscribed && updates.unplayedUpdate) ||
-            archived ||
-            library?.hasArchive ||
-            library?.hasSaves) ? (
-            <div className="game-title-badges">
+          {game.version ? (
+            <span
+              className={
+                subscribed && updates.unplayedUpdate
+                  ? "game-version is-new"
+                  : "game-version"
+              }
+              title={
+                subscribed && updates.unplayedUpdate
+                  ? game.lastPlayedVersion
+                    ? `${game.version} · new · last played ${game.lastPlayedVersion}`
+                    : `${game.version} · new version`
+                  : game.version
+              }
+            >
+              {game.version}
+            </span>
+          ) : null}
+        </div>
+        <div className="game-creator-row">
+          <span className="muted">{game.creator || "Unknown creator"}</span>
+          {archived || library?.hasArchive || library?.hasSaves ? (
+            <div className="card-presence">
               <LibraryPresenceIcons
                 archived={archived}
                 hasArchive={library?.hasArchive}
                 hasSaves={library?.hasSaves}
               />
-              {game.version ? (
-                <span
-                  className={
-                    subscribed && updates.unplayedUpdate
-                      ? "game-version is-new"
-                      : "game-version"
-                  }
-                  title={
-                    subscribed && updates.unplayedUpdate
-                      ? game.lastPlayedVersion
-                        ? `${game.version} · new · last played ${game.lastPlayedVersion}`
-                        : `${game.version} · new version`
-                      : game.version
-                  }
-                >
-                  {game.version}
-                </span>
-              ) : null}
             </div>
           ) : null}
-        </div>
-        <div className="game-creator-row">
-          <span className="muted">{game.creator || "Unknown creator"}</span>
-          {onMarkPlayed || onIgnoreUpdate || onToggleRoster ? (
+          {onMarkPlayed || onIgnoreUpdate ? (
             <div className="card-update-actions">
               {onMarkPlayed ? (
                 <button
@@ -580,33 +1058,6 @@ function GameCard({
                     />
                   ) : (
                     <IgnoreUpdateIcon />
-                  )}
-                </button>
-              ) : null}
-              {onToggleRoster ? (
-                <button
-                  className={
-                    inRoster
-                      ? "ghost-btn card-tile-action is-on"
-                      : "ghost-btn card-tile-action"
-                  }
-                  type="button"
-                  disabled={updateAction !== null}
-                  aria-pressed={inRoster}
-                  title={inRoster ? "Remove from roster" : "Add to roster"}
-                  aria-label={inRoster ? "Remove from roster" : "Add to roster"}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void runUpdateAction("roster", onToggleRoster);
-                  }}
-                >
-                  {updateAction === "roster" ? (
-                    <span
-                      className="card-tile-action-busy"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <RosterIcon inRoster={inRoster} />
                   )}
                 </button>
               ) : null}
@@ -671,6 +1122,108 @@ function GameCard({
         </div>
       </div>
     </article>
+  );
+}
+
+function rarityLabel(rarity: GameRarity): string {
+  return rarity[0].toUpperCase() + rarity.slice(1);
+}
+
+function GemGlyph(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M4.4 2.4h7.2L14.8 6 8 14 1.2 6zm.7 1.6L3.4 5.9h2.5l1-1.9zm5.8 0-1.8 0 1 1.9h2.5zM7.9 4 7 5.9h2l-1-1.9zM3.6 7.3 7 11.3l-1.3-4zm3.7 0L8 11.7l.7-4.4zm3 0-1.3 4 3.4-4z"
+      />
+    </svg>
+  );
+}
+
+function MoreGlyph(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="3.4" cy="8" r="1.5" fill="currentColor" />
+      <circle cx="8" cy="8" r="1.5" fill="currentColor" />
+      <circle cx="12.6" cy="8" r="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+function InstallGlyph(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M7.1 1.8h1.8v6.1l2.2-2.2 1.3 1.3L8 11.4 3.6 7l1.3-1.3 2.2 2.2zM2.4 12.4h11.2v1.8H2.4z"
+      />
+    </svg>
+  );
+}
+
+function UpdateGlyph(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M8 1.6 12.6 6.2l-1.3 1.3-2.4-2.4v8.7H7.1V5.1L4.7 7.5 3.4 6.2z"
+      />
+    </svg>
+  );
+}
+
+function DownloadGlyph(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M7.1 1.8h1.8v6.1l2.2-2.2 1.3 1.3L8 11.4 3.6 7l1.3-1.3 2.2 2.2zM2.4 12.4h1.8v1h7.6v-1h1.8v2.8H2.4z"
+      />
+    </svg>
+  );
+}
+
+function ListGlyph(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M2 3h1.8v1.8H2zm3.2.1h8.8v1.6H5.2zM2 7.1h1.8v1.8H2zm3.2.1h8.8v1.6H5.2zM2 11.2h1.8V13H2zm3.2.1h8.8v1.6H5.2z"
+      />
+    </svg>
+  );
+}
+
+function RemoveGlyph(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M5.8 1.6h4.4l.6 1.4h3v1.8H2.2V3h3zM3.4 5.6h9.2l-.7 8.8H4.1zm2.1 2.2 1.3 1.3-1.3 1.3 1 1 1.3-1.3 1.3 1.3 1-1-1.3-1.3 1.3-1.3-1-1-1.3 1.3-1.3-1.3z"
+      />
+    </svg>
+  );
+}
+
+function UninstallGlyph(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M5.8 1.6h4.4l.6 1.4h3v1.8H2.2V3h3zM3.4 5.6h9.2l-.7 8.8H4.1zm2.4 1.6.3 5.6h1.4l-.2-5.6zm2.9 0-.2 5.6h1.4l.3-5.6z"
+      />
+    </svg>
+  );
+}
+
+function IgnoreGlyph(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M8 1.4A6.6 6.6 0 1 1 1.4 8 6.6 6.6 0 0 1 8 1.4m-3.6 4.1A4.8 4.8 0 0 0 10.5 12zm1.1-1.3 6.3 6.3A4.8 4.8 0 0 0 5.5 4.2"
+      />
+    </svg>
   );
 }
 
