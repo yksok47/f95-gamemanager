@@ -504,20 +504,44 @@ export function addVersionPlaytime(
   return sortVersionPlayStats(next)
 }
 
+export function versionReleasedAt(
+  version: string | undefined | null,
+  stats?: VersionPlayStat[] | null
+): number {
+  const key = usableVersion(version)
+  if (!key || !stats?.length) return 0
+  return stats.find((item) => versionStatHasName(item, key))?.releasedAt || 0
+}
+
+/** Release dates from the thread decide the order when both versions have one; names otherwise. */
+export function compareReleasedVersions(
+  a: string,
+  b: string,
+  stats?: VersionPlayStat[] | null
+): number {
+  const left = versionReleasedAt(a, stats)
+  const right = versionReleasedAt(b, stats)
+  if (left && right && left !== right) return left - right
+  return compareGameVersions(a, b)
+}
+
 export function isNewerGameVersion(
   latest: string | undefined | null,
-  baseline: string | undefined | null
+  baseline: string | undefined | null,
+  stats?: VersionPlayStat[] | null
 ): boolean {
   const next = usableVersion(latest)
   const current = usableVersion(baseline)
   if (!next || !current) return false
-  return compareGameVersions(next, current) > 0
+  return compareReleasedVersions(next, current, stats) > 0
 }
 
 /** Keep the incoming name when it is the same or newer; never replace a newer name with an older one. */
 export function preferNewerVersion(
   current: string | null | undefined,
-  incoming: string | null | undefined
+  incoming: string | null | undefined,
+  stats?: VersionPlayStat[] | null,
+  incomingAt: number | string | null | undefined = 0
 ): string {
   const currentText = typeof current === 'string' ? current.trim() : ''
   const incomingText = typeof incoming === 'string' ? incoming.trim() : ''
@@ -525,6 +549,12 @@ export function preferNewerVersion(
   const incomingKey = usableVersion(incomingText)
   if (!incomingKey) return currentText
   if (!currentKey) return incomingText
+  if (incomingKey === currentKey || compareGameVersions(incomingKey, currentKey) === 0) return incomingText
+  const currentDate = versionReleasedAt(currentKey, stats)
+  const incomingDate = versionReleasedAt(incomingKey, stats) || readReleasedAt(incomingAt)
+  if (currentDate && incomingDate && currentDate !== incomingDate) {
+    return incomingDate > currentDate ? incomingText : currentText
+  }
   return compareGameVersions(incomingKey, currentKey) >= 0 ? incomingText : currentText
 }
 
@@ -539,7 +569,7 @@ export function latestKnownVersion(
     const name = typeof stat.version === 'string' ? stat.version.trim() : ''
     const key = usableVersion(name)
     if (!key) continue
-    if (!bestKey || compareGameVersions(key, bestKey) > 0) {
+    if (!bestKey || compareReleasedVersions(key, bestKey, stats) > 0) {
       best = name
       bestKey = key
     }
@@ -552,8 +582,12 @@ export function libraryFileVersion(file: VersionedLibraryFile): string {
   return usableVersion(file.packageTags?.version) || usableVersion(file.version)
 }
 
-export function compareLibraryFilesByVersion(a: VersionedLibraryFile, b: VersionedLibraryFile): number {
-  const versions = compareGameVersions(libraryFileVersion(a), libraryFileVersion(b))
+export function compareLibraryFilesByVersion(
+  a: VersionedLibraryFile,
+  b: VersionedLibraryFile,
+  stats?: VersionPlayStat[] | null
+): number {
+  const versions = compareReleasedVersions(libraryFileVersion(a), libraryFileVersion(b), stats)
   if (versions) return versions
   const installed = (a.installedAt || 0) - (b.installedAt || 0)
   if (installed) return installed
@@ -573,7 +607,8 @@ type PendingUpdateLibraryFile = VersionedLibraryFile & {
 export function pendingUpdateLibraryFile<T extends PendingUpdateLibraryFile>(
   files: T[],
   installed: T | null,
-  catalogVersion?: string | null
+  catalogVersion?: string | null,
+  stats?: VersionPlayStat[] | null
 ): T | null {
   const candidates = files.filter(
     (file) =>
@@ -589,8 +624,9 @@ export function pendingUpdateLibraryFile<T extends PendingUpdateLibraryFile>(
     const version = libraryFileVersion(file)
     if (!installedVersion) return Boolean(version || catalog)
     if (!version) return false
-    return compareGameVersions(version, installedVersion) > 0
+    return compareReleasedVersions(version, installedVersion, stats) > 0
   }
+  const byVersion = (a: T, b: T): number => compareLibraryFilesByVersion(a, b, stats)
 
   if (catalog) {
     const match =
@@ -600,14 +636,14 @@ export function pendingUpdateLibraryFile<T extends PendingUpdateLibraryFile>(
             compareGameVersions(libraryFileVersion(file), catalog) === 0 &&
             newerThanInstalled(file)
         )
-        .sort(compareLibraryFilesByVersion)
+        .sort(byVersion)
         .at(-1) ?? null
     if (match) return match
   }
 
   const newer = candidates.filter(newerThanInstalled)
   if (!newer.length) return null
-  return [...newer].sort(compareLibraryFilesByVersion).at(-1) ?? null
+  return [...newer].sort(byVersion).at(-1) ?? null
 }
 
 export type LatestInstalledHint = {
@@ -681,9 +717,11 @@ export function latestInstalledLibraryFile<T extends GameLibraryFile>(
   }
   for (const key of keys) {
     const matches = installed.filter((file) => libraryFileMatchesVersion(file, key, ordered))
-    if (matches.length) return [...matches].sort(compareLibraryFilesByVersion).at(-1) ?? null
+    if (matches.length) {
+      return [...matches].sort((a, b) => compareLibraryFilesByVersion(a, b, ordered)).at(-1) ?? null
+    }
   }
-  return [...installed].sort(compareLibraryFilesByVersion).at(-1) ?? null
+  return [...installed].sort((a, b) => compareLibraryFilesByVersion(a, b, ordered)).at(-1) ?? null
 }
 
 export function catalogTimestamp(value: number | string | undefined | null): number {
@@ -947,7 +985,7 @@ export function gameUpdateState(input: {
   const latest = usableVersion(input.latestVersion)
   const updateAvailable =
     Boolean(input.installedVersion) &&
-    isNewerGameVersion(input.latestVersion, input.installedVersion)
+    isNewerGameVersion(input.latestVersion, input.installedVersion, input.playedVersions)
 
   let unplayedUpdate = false
   if (latest) {
@@ -963,7 +1001,7 @@ export function gameUpdateState(input: {
     } else {
       const lastPlayed = usableVersion(input.lastPlayedVersion)
       // Never played, or a newer build than the last played one.
-      unplayedUpdate = !lastPlayed || isNewerGameVersion(latest, lastPlayed)
+      unplayedUpdate = !lastPlayed || isNewerGameVersion(latest, lastPlayed, input.playedVersions)
     }
   }
 

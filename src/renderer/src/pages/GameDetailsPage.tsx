@@ -1216,9 +1216,9 @@ function GameDetailsPage({
   const pendingUpdate = useMemo(
     () =>
       latestInstalled && updates.updateAvailable
-        ? pendingUpdateLibraryFile(files, latestInstalled, version)
+        ? pendingUpdateLibraryFile(files, latestInstalled, version, playedVersions)
         : null,
-    [files, latestInstalled, updates.updateAvailable, version]
+    [files, latestInstalled, updates.updateAvailable, version, playedVersions]
   )
   const threadDownload = useGameDownloadProgress(summary.threadId)
   const gateCountdown = useGateCountdown(startingUrl)

@@ -9,6 +9,7 @@ import {
   uninstallGameFile
 } from './game-files-store'
 import { getAutoInstallDownloadsSync } from './settings-store'
+import { listSubscriptions } from './subscriptions-store'
 
 export async function autoInstallApprovedPackage(
   threadId: number | null | undefined,
@@ -23,13 +24,17 @@ export async function autoInstallApprovedPackage(
 
   if (isInstallableLibraryPackage(file.packageTags)) {
     if (file.isInstalled) return
-    const previous = latestInstalledFile(files)
+    const sub = (await listSubscriptions()).find((game) => game.threadId === Number(threadId))
+    const previous = latestInstalledFile(files, {
+      catalogVersion: sub?.version,
+      playedVersions: sub?.playedVersions
+    })
     await installGameFile(file.id)
     if (
       previous &&
       previous.id !== file.id &&
       !previous.playing &&
-      compareLibraryFilesByVersion(file, previous) > 0
+      compareLibraryFilesByVersion(file, previous, sub?.playedVersions) > 0
     ) {
       await uninstallGameFile(previous.id)
     }

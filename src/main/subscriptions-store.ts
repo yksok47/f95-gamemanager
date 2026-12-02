@@ -317,7 +317,12 @@ export async function upsertSubscription(entry: Subscription): Promise<Subscript
       title: entry.title || games[index].title,
       creator: entry.creator || games[index].creator,
       coverUrl: entry.coverUrl || games[index].coverUrl,
-      version: preferNewerVersion(games[index].version, entry.version),
+      version: preferNewerVersion(
+        games[index].version,
+        entry.version,
+        games[index].playedVersions,
+        entry.timestamp
+      ),
       rarity: entry.rarity ?? games[index].rarity ?? 'regular',
       tags: entry.tags?.length ? entry.tags : (games[index].tags ?? []),
       prefixes: entry.prefixes?.length ? entry.prefixes : (games[index].prefixes ?? []),
@@ -492,7 +497,12 @@ async function runEnrichment(forced: Set<number>): Promise<Subscription[]> {
     const games = await readStore()
     const game = games.find((item) => item.threadId === next.threadId)
     if (!game) continue
-    const version = preferNewerVersion(game.version, details.version)
+    const version = preferNewerVersion(
+      game.version,
+      details.version,
+      game.playedVersions,
+      details.timestamp
+    )
     const timestamp = Math.max(game.timestamp || 0, catalogTimestamp(details.timestamp) || 0)
     Object.assign(game, {
       title: details.title || game.title,
@@ -533,7 +543,12 @@ export async function refreshSubscription(threadId: number): Promise<Subscriptio
     throw new Error('Could not refresh metadata from F95zone.')
   }
 
-  const version = preferNewerVersion(current.version, details.version)
+  const version = preferNewerVersion(
+    current.version,
+    details.version,
+    current.playedVersions,
+    details.timestamp
+  )
   const timestamp = Math.max(current.timestamp || 0, catalogTimestamp(details.timestamp) || 0)
   games[index] = {
     ...current,
@@ -668,10 +683,14 @@ export async function recordSubscriptionVersionHistory(
   let next = normalizeVersionPlayStats(game.playedVersions)
   const before = JSON.stringify(next)
   for (const release of [...history.versions].reverse()) {
-    next = ensureKnownVersion(next, release.version, release.releasedAt)
+    next = release.releasedAt
+      ? setVersionReleasedAt(next, release.version, release.releasedAt)
+      : ensureKnownVersion(next, release.version)
   }
-  if (JSON.stringify(next) === before) return
+  const version = latestKnownVersion(game.version, next)
+  if (JSON.stringify(next) === before && version === game.version) return
   game.playedVersions = next
+  game.version = version
   await writeStore(games)
   await touchSubscription(threadId)
   notifyUserDataChanged('data')
@@ -763,7 +782,12 @@ function sameIdList(left?: number[], right?: number[]): boolean {
 
 function applyCatalogGameFields(game: Subscription, incoming: CatalogGame, checkedAt: number): boolean {
   let changed = false
-  const version = preferNewerVersion(game.version, incoming.version)
+  const version = preferNewerVersion(
+    game.version,
+    incoming.version,
+    game.playedVersions,
+    incoming.timestamp
+  )
   const incomingTs = catalogTimestamp(incoming.timestamp)
   const timestamp = incomingTs > (game.timestamp || 0) ? incomingTs : game.timestamp || 0
   const title = asText(incoming.title) || asText(game.title)

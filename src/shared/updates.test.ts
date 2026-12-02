@@ -497,3 +497,54 @@ describe('update forecast', () => {
     expect(formatCadence(null)).toBe('')
   })
 })
+
+describe('release dates decide version order', () => {
+  const history: VersionPlayStat[] = [
+    { version: 'v0.3', releasedAt: Date.UTC(2026, 9, 27), lastPlayedAt: 0, playtimeMs: 0 },
+    { version: 'v0.294', releasedAt: Date.UTC(2026, 8, 6), lastPlayedAt: 0, playtimeMs: 0 },
+    { version: 'v0.292', releasedAt: Date.UTC(2026, 7, 17), lastPlayedAt: 0, playtimeMs: 0 }
+  ]
+
+  test('latest known version follows release dates', () => {
+    expect(latestKnownVersion('v0.294', history)).toBe('v0.3')
+  })
+
+  test('catalog accepts a renumbered version released later', () => {
+    expect(preferNewerVersion('v0.294', 'v0.3', history)).toBe('v0.3')
+    expect(preferNewerVersion('v0.3', 'v0.294', history)).toBe('v0.3')
+  })
+
+  test('catalog accepts an unknown version from a newer thread update', () => {
+    const known = history.filter((item) => item.version !== 'v0.3')
+    expect(preferNewerVersion('v0.294', 'v0.3', known, Date.UTC(2026, 9, 27))).toBe('v0.3')
+    expect(preferNewerVersion('v0.294', 'v0.3', known)).toBe('v0.294')
+  })
+
+  test('no update offered for an older numbered build', () => {
+    expect(
+      gameUpdateState({
+        latestVersion: 'v0.3',
+        installedVersion: 'v0.3',
+        playedVersions: history
+      }).updateAvailable
+    ).toBe(false)
+    const installed = installedFile({ id: 'cur', version: 'v0.3' })
+    const older = archiveFile({ id: 'old', version: 'v0.294' })
+    expect(pendingUpdateLibraryFile([installed, older], installed, 'v0.3', history)).toBeNull()
+  })
+
+  test('latest installed follows release dates', () => {
+    const newer = installedFile({ id: 'new', version: 'v0.3', installedAt: 100 })
+    const older = installedFile({ id: 'old', version: 'v0.294', installedAt: 200 })
+    expect(
+      latestInstalledLibraryFile([older, newer], { catalogVersion: 'v0.3', playedVersions: history })
+        ?.id
+    ).toBe('new')
+  })
+
+  test('F95 dates replace a guessed date', () => {
+    const guessed = ensureKnownVersion([], 'v0.294', Date.UTC(2026, 7, 17))
+    const fixed = setVersionReleasedAt(guessed, 'v0.294', Date.UTC(2026, 8, 6))
+    expect(fixed[0].releasedAt).toBe(Date.UTC(2026, 8, 6))
+  })
+})

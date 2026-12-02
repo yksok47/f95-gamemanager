@@ -2,6 +2,12 @@
 
 To publish a release, add a section for the new version at the top of this file (`## 1.12.0 - YYYY-MM-DD`) and push it to `master`. The release workflow tags the version, builds every platform, and uses the section as the release notes.
 
+## 1.14.3 - 2026-12-02
+
+- Versions are ordered by their release dates on F95zone, so a renumbered build like "v0.3" after "v0.294" counts as the newest version
+  - Play starts the newest installed version, and an older archive is no longer offered as an update
+  - The game's version and release dates are corrected from F95zone's version list when you open its page
+
 ## 1.14.2 - 2026-12-02
 
 - Game cards have a "More actions" menu: download, install or update to the newest version, choose a download, add to or remove from your roster, ignore, uninstall or remove the game from disk

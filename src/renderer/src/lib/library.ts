@@ -113,7 +113,12 @@ export function summarizeLibrary(
   for (const [threadId, items] of byThread) {
     const hint = versionHints.get(threadId)
     const latest = latestInstalledLibraryFile(items, hint)
-    const pending = pendingUpdateLibraryFile(items, latest, hint?.catalogVersion)
+    const pending = pendingUpdateLibraryFile(
+      items,
+      latest,
+      hint?.catalogVersion,
+      hint?.playedVersions
+    )
     const status: GameLibraryStatus = {
       hasArchive: items.some(
         (file) => file.hasArchive && isInstallableLibraryPackage(file.packageTags)
