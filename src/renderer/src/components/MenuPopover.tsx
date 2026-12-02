@@ -7,6 +7,7 @@ export type MenuItem = {
   label: string
   /** Secondary text shown on the right of the item. */
   hint?: string
+  title?: string
   disabled?: boolean
   active?: boolean
   onClick: () => void
@@ -101,6 +102,7 @@ function MenuRow({ item, onClose }: { item: MenuItem; onClose: () => void }): JS
       type="button"
       role="menuitem"
       className={item.link ? 'card-menu-main' : item.active ? 'is-active' : undefined}
+      title={item.title}
       disabled={item.disabled}
       onClick={() => {
         item.onClick()

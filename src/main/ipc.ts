@@ -203,6 +203,7 @@ import {
 } from './subscriptions-store'
 import { getFollowSyncStatus, startFollowSync, stopFollowSync, checkStaleFollowed, cancelFollowSyncRun } from './follow-sync'
 import { openInAppWindow } from './open-url'
+import { getGuestMode, setGuestMode } from './guest-mode-store'
 import { createTestEnv, deleteTestEnv, getTestEnvStatus, switchTestEnv } from './test-env'
 import type { PackageFlagKind, PackageInstallTags, PackageListQuery } from '@shared/p2p'
 import {
@@ -355,6 +356,16 @@ export function registerIpc(): void {
   ipcMain.handle('auth:cancelTwoStep', async () => {
     try {
       return await cancelTwoStep()
+    } catch (error) {
+      throw toIpcError(error)
+    }
+  })
+
+  ipcMain.handle('auth:guestMode', () => getGuestMode())
+
+  ipcMain.handle('auth:setGuestMode', async (_event, enabled: boolean) => {
+    try {
+      return await setGuestMode(Boolean(enabled))
     } catch (error) {
       throw toIpcError(error)
     }

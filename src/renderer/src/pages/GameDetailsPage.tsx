@@ -117,6 +117,8 @@ import {
 } from '../lib/library'
 import ReviewCard from '../components/ReviewCard'
 import ThreadPostsPanel from '../components/ThreadPostsPanel'
+import SignInPrompt from '../components/SignInPrompt'
+import { SIGN_IN_HINT, useSignedIn } from '../lib/auth-mode'
 import { threadProseTarget } from '../lib/thread-prose'
 import { ChevronLeftIcon, ChevronRightIcon, PagerIcon, RefreshIcon, ClearIcon } from '../components/ToolbarIcons'
 import PackageMetaTags from '../components/PackageMetaTags'
@@ -285,6 +287,7 @@ function GameDetailsPage({
   initialOffset = { x: 0, y: 0 },
   zIndex
 }: GameDetailsPageProps): JSX.Element {
+  const signedIn = useSignedIn()
   const prefixCatalog = useCatalogPrefixes()
   const tagCatalog = useCatalogTags()
   const cloudSaveStatus = useCloudSaveStatus()
@@ -624,6 +627,7 @@ function GameDetailsPage({
   const creator = summary.creator || details?.creator || ''
 
   async function refreshCatalogMetadata(force: boolean): Promise<void> {
+    if (!signedIn) return
     if (!force && !needsCatalogMetadata(summary)) return
     const gen = ++catalogLookupGen.current
     setCatalogBusy(true)
@@ -648,7 +652,7 @@ function GameDetailsPage({
     void refreshCatalogMetadata(false)
     // Auto-fill when opening from related-game links (no catalog row yet). Retry once
     // creator/title arrive from the thread page so title+author filters can run.
-  }, [summary.threadId, title, creator, summary.checkedAt, summary.timestamp])
+  }, [summary.threadId, title, creator, summary.checkedAt, summary.timestamp, signedIn])
 
   const creatorLinks = useMemo(() => {
     const seen = new Set<string>()
@@ -1687,7 +1691,7 @@ function GameDetailsPage({
   }
 
   async function toggleIgnored(): Promise<void> {
-    if (!details || ignoreBusy) return
+    if (!details || ignoreBusy || !signedIn) return
     const next = !details.ignored
     setIgnoreBusy(true)
     try {
@@ -2168,9 +2172,9 @@ function GameDetailsPage({
                     <button
                       className="details-checked-refresh"
                       type="button"
-                      title="Refresh catalog metadata"
+                      title={signedIn ? 'Refresh catalog metadata' : SIGN_IN_HINT}
                       aria-label="Refresh catalog metadata"
-                      disabled={catalogBusy}
+                      disabled={catalogBusy || !signedIn}
                       onClick={() => void refreshCatalogMetadata(true)}
                     >
                       <RefreshIcon spinning={catalogBusy} />
@@ -2279,7 +2283,12 @@ function GameDetailsPage({
                       onOpen={openDownloadPick}
                     />
                   ) : (
-                    <button className="primary-btn" type="button" onClick={openDownloadsTab}>
+                    <button
+                      className="primary-btn"
+                      type="button"
+                      title={signedIn ? undefined : 'Sign in to F95zone to download'}
+                      onClick={openDownloadsTab}
+                    >
                       Download
                     </button>
                   )
@@ -2296,7 +2305,9 @@ function GameDetailsPage({
                         : details?.ignored
                           ? 'Unignore'
                           : 'Ignore',
-                      disabled: !details || ignoreBusy,
+                      disabled: !details || ignoreBusy || !signedIn,
+                      hint: signedIn ? undefined : 'Sign in',
+                      title: signedIn ? undefined : SIGN_IN_HINT,
                       onClick: () => void toggleIgnored()
                     },
                     ...(subscribed
@@ -2517,6 +2528,10 @@ function GameDetailsPage({
               />
             ) : busy ? (
               <InlineLoading label="Loading download links" />
+            ) : !signedIn ? (
+              <SignInPrompt title="Download links are for F95zone members">
+                Sign in to see this thread's download links. Files you already have are under Files.
+              </SignInPrompt>
             ) : (
               <p className="muted">No F95 download links were found in the first post.</p>
             )}
@@ -3043,6 +3058,10 @@ function GameDetailsPage({
               </dl>
             ) : busy ? (
               <InlineLoading label="Reading the first post" />
+            ) : !signedIn && !details ? (
+              <SignInPrompt title="This thread is for F95zone members">
+                Sign in to load the description, changelog and reviews for this game.
+              </SignInPrompt>
             ) : (
               <p className="muted">No overview fields were found in the first post.</p>
             )}

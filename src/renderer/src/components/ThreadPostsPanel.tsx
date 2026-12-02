@@ -11,6 +11,7 @@ import ProgressiveCdnImg from './ProgressiveCdnImg'
 import { DelayedMount, InlineLoading, Spinner } from './Spinner'
 import { PagerIcon } from './ToolbarIcons'
 import ToolbarSearch from './ToolbarSearch'
+import { useAuthMode } from '../lib/auth-mode'
 
 type ThreadPostsPanelProps = {
   threadId: number
@@ -107,6 +108,7 @@ export default function ThreadPostsPanel({
   const searchBarRef = useRef<HTMLDivElement>(null)
   const searchGen = useRef(0)
   const composerRef = useRef<BbCodeComposerHandle>(null)
+  const { signedIn, requestSignIn } = useAuthMode()
   const restoringRef = useRef(false)
   const lastReadTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingLastRead = useRef<{ threadId: number; postId: number; page: number } | null>(null)
@@ -348,7 +350,7 @@ export default function ThreadPostsPanel({
         setSearchOpen(false)
         return
       }
-      if (!isPageSearchHotkey(event)) return
+      if (!isPageSearchHotkey(event) || !signedIn) return
       const root = panelRef.current
       if (!root) return
       const top = pickActiveDialog(findVisibleDialogs())
@@ -357,7 +359,7 @@ export default function ThreadPostsPanel({
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [active, searchOpen])
+  }, [active, searchOpen, signedIn])
 
   async function handleLoginError(err: unknown, fallback: string): Promise<boolean> {
     const message = err instanceof Error ? err.message : fallback
@@ -583,13 +585,15 @@ export default function ThreadPostsPanel({
             event.preventDefault()
             void runSearch(1)
           }}
-          onFocusCapture={() => setSearchOpen(true)}
-          onClick={() => setSearchOpen(true)}
+          onFocusCapture={() => signedIn && setSearchOpen(true)}
+          onClick={() => signedIn && setSearchOpen(true)}
+          title={signedIn ? undefined : 'Sign in to F95zone to search this thread'}
         >
           <ToolbarSearch
             value={searchInput}
             onChange={setSearchInput}
-            placeholder="Search this thread…"
+            placeholder={signedIn ? 'Search this thread…' : 'Sign in to search this thread'}
+            disabled={!signedIn}
           />
         </form>
         {searchOpen ? (
@@ -687,7 +691,16 @@ export default function ThreadPostsPanel({
 
       {renderPager()}
 
-      <div className="thread-posts-composer">
+      {signedIn ? null : (
+        <div className="thread-posts-signin">
+          <span className="muted">Sign in to F95zone to reply, react to or quote posts.</span>
+          <button className="ghost-btn" type="button" onClick={requestSignIn}>
+            Sign in
+          </button>
+        </div>
+      )}
+
+      <div className="thread-posts-composer" hidden={!signedIn}>
         <BbCodeComposer
           ref={composerRef}
           value={draft}

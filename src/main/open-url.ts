@@ -274,7 +274,9 @@ export async function openInAppWindow(
   }
 
   if (isF95DownloadGate(parsed.href)) {
-    const passed = parseHttpUrl((await resolveF95DownloadGate(parsed.href)) || '')
+    const passed = parseHttpUrl(
+      (await resolveF95DownloadGate(parsed.href, options.context?.threadId)) || ''
+    )
     if (!passed) return { downloaded: false }
     parsed = passed
   }

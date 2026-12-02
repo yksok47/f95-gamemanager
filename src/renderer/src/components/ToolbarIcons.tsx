@@ -302,3 +302,14 @@ export function InstallIcon(): JSX.Element {
     </svg>
   )
 }
+
+export function LockIcon(): JSX.Element {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M8 1.3a3.45 3.45 0 0 0-3.45 3.45V6.6H3.6a1 1 0 0 0-1 1v5.9a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1V7.6a1 1 0 0 0-1-1h-.95V4.75A3.45 3.45 0 0 0 8 1.3m-1.95 3.45a1.95 1.95 0 1 1 3.9 0V6.6h-3.9zM8 8.9a1.2 1.2 0 0 1 .6 2.24v1.16H7.4v-1.16A1.2 1.2 0 0 1 8 8.9"
+      />
+    </svg>
+  )
+}

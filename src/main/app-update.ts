@@ -38,7 +38,13 @@ import {
   type GithubReleaseAsset
 } from '@shared/app-update'
 import {
+  type PendingUpdateMarker,
   type PreparedApply,
+  UPDATE_FILE_VANISHED_MESSAGE,
+  friendlyAppUpdateError,
+  isTransientFsErrorCode,
+  parsePendingUpdateMarker,
+  staleUpdateTempNames,
   unixApplyScript,
   unixDetachedLaunchArgs,
   windowsApplyCmdContents,
@@ -60,6 +66,13 @@ const STALE_CLEANUP_RETRY_MS = [5_000, 20_000, 60_000]
 const API_BASE = `https://api.github.com/repos/${APP_UPDATE_GITHUB_OWNER}/${APP_UPDATE_GITHUB_REPO}`
 const HELPER_READY_TIMEOUT_MS = 15_000
 const BEFORE_EXIT_TIMEOUT_MS = 10_000
+const API_TIMEOUT_MS = 30_000
+const API_ATTEMPTS = 3
+const DOWNLOAD_ATTEMPTS = 3
+const DOWNLOAD_STALL_MS = 60_000
+const DOWNLOAD_RETRY_DELAY_MS = 2_000
+const FS_RETRY_ATTEMPTS = 6
+const FS_RETRY_DELAY_MS = 400
 
 function diskFs(): typeof import('fs/promises') {
   try {
@@ -71,18 +84,39 @@ function diskFs(): typeof import('fs/promises') {
 
 type BeforeExitHook = () => Promise<void>
 
+type ChecksumEntry = {
+  algorithm: 'sha512' | 'sha256'
+  hash: string
+}
+
+type DownloadDigest = {
+  sha512: string
+  sha256: string
+  received: number
+}
+
+type PendingApply = {
+  prepared: PreparedApply
+  version: string
+}
+
+class GithubHttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message)
+  }
+}
+
 let beforeExitHook: BeforeExitHook | null = null
 let applyingUpdate = false
 
 let status: AppUpdateStatus = emptyAppUpdateStatus('0.0.0', 'dev', false)
-let busy = false
+let installing = false
+let checkInFlight: Promise<AppUpdateStatus> | null = null
 let lastAsset: GithubReleaseAsset | null = null
-let lastChecksum:
-  | {
-      algorithm: 'sha512' | 'sha256'
-      hash: string
-    }
-  | null = null
+let lastChecksum: ChecksumEntry | null = null
 
 function executableName(): string {
   return process.platform === 'win32' ? `${APP_EXECUTABLE_NAME}.exe` : APP_EXECUTABLE_NAME
@@ -147,6 +181,57 @@ function setStatus(patch: Partial<AppUpdateStatus>): AppUpdateStatus {
   return status
 }
 
+function errorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object' || !('code' in error)) return null
+  const code = (error as { code: unknown }).code
+  return typeof code === 'string' ? code : null
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function friendlyError(error: unknown): Error {
+  return new Error(friendlyAppUpdateError(errorMessage(error), errorCode(error)))
+}
+
+async function friendly<T>(task: () => Promise<T>): Promise<T> {
+  try {
+    return await task()
+  } catch (error) {
+    throw friendlyError(error)
+  }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms))
+}
+
+async function withDeadline<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      task,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms)
+      })
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+async function retryFs<T>(task: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await task()
+    } catch (error) {
+      if (attempt >= FS_RETRY_ATTEMPTS || !isTransientFsErrorCode(errorCode(error))) throw error
+      await delay(FS_RETRY_DELAY_MS * attempt)
+    }
+  }
+}
+
 function githubHeaders(accept: string): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: accept,
@@ -159,16 +244,38 @@ function githubHeaders(accept: string): Record<string, string> {
 }
 
 async function githubFetch(url: string, accept = 'application/vnd.github+json'): Promise<Response> {
-  return net.fetch(url, { headers: githubHeaders(accept), redirect: 'follow' })
+  return withDeadline(
+    net.fetch(url, { headers: githubHeaders(accept), redirect: 'follow' }),
+    API_TIMEOUT_MS,
+    'GitHub did not respond in time'
+  )
+}
+
+async function githubText(url: string, accept = 'application/vnd.github+json'): Promise<string> {
+  let lastError: unknown = null
+  for (let attempt = 1; attempt <= API_ATTEMPTS; attempt++) {
+    try {
+      const response = await githubFetch(url, accept)
+      const body = await withDeadline(response.text(), API_TIMEOUT_MS, 'GitHub did not respond in time')
+      if (!response.ok) {
+        throw new GithubHttpError(
+          response.status,
+          `GitHub returned ${response.status}${body ? `: ${body.slice(0, 180)}` : ''}`
+        )
+      }
+      return body
+    } catch (error) {
+      lastError = error
+      const retryable = !(error instanceof GithubHttpError) || error.status >= 500
+      if (!retryable || attempt >= API_ATTEMPTS) break
+      await delay(1_000 * attempt)
+    }
+  }
+  throw lastError
 }
 
 async function githubJson<T>(url: string): Promise<T> {
-  const response = await githubFetch(url)
-  const body = await response.text()
-  if (!response.ok) {
-    throw new Error(`GitHub returned ${response.status}${body ? `: ${body.slice(0, 180)}` : ''}`)
-  }
-  return JSON.parse(body) as T
+  return JSON.parse(await githubText(url)) as T
 }
 
 async function fetchLatestRelease(): Promise<GithubRelease> {
@@ -177,8 +284,7 @@ async function fetchLatestRelease(): Promise<GithubRelease> {
     if (!latest?.tag_name) throw new Error('GitHub latest release is missing a tag')
     return latest
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    if (!/404/.test(message)) throw error
+    if (!(error instanceof GithubHttpError) || error.status !== 404) throw error
     const list = await githubJson<GithubRelease[]>(`${API_BASE}/releases?per_page=10`)
     const pick = list.find((item) => !item.draft && !item.prerelease) ?? list.find((item) => !item.draft)
     if (!pick) throw new Error('No GitHub releases were found')
@@ -197,24 +303,36 @@ function hashesMatch(expected: string, actual: string): boolean {
   }
 }
 
+async function readChunk(
+  reader: ReadableStreamDefaultReader<Uint8Array>
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  return withDeadline(
+    reader.read(),
+    DOWNLOAD_STALL_MS,
+    'The download stalled. Check your internet connection and try again.'
+  )
+}
+
 async function writeResponseToFile(
   response: Response,
   dest: string,
   onProgress?: (received: number, total: number) => void
-): Promise<string> {
+): Promise<DownloadDigest> {
   const total = Number(response.headers.get('content-length')) || 0
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('The download was empty')
   await mkdir(dirname(dest), { recursive: true })
   const handle = await open(toFsPath(dest), 'w')
-  const hash = createHash('sha512')
+  const sha512 = createHash('sha512')
+  const sha256 = createHash('sha256')
   let received = 0
   try {
-    const reader = response.body?.getReader()
-    if (!reader) throw new Error('The download was empty')
     for (;;) {
-      const { done, value } = await reader.read()
+      const { done, value } = await readChunk(reader)
       if (done) break
       if (!value) continue
-      hash.update(value)
+      sha512.update(value)
+      sha256.update(value)
       received += value.byteLength
       let offset = 0
       while (offset < value.byteLength) {
@@ -224,17 +342,21 @@ async function writeResponseToFile(
       }
       onProgress?.(received, total)
     }
+    await handle.sync().catch(() => undefined)
+  } catch (error) {
+    await reader.cancel().catch(() => undefined)
+    throw error
   } finally {
     await handle.close()
   }
-  return hash.digest('hex')
+  return { sha512: sha512.digest('hex'), sha256: sha256.digest('hex'), received }
 }
 
 async function downloadAsset(
   url: string,
   dest: string,
   onProgress?: (received: number, total: number) => void
-): Promise<string> {
+): Promise<DownloadDigest> {
   const response = await githubFetch(url, 'application/octet-stream')
   if (!response.ok) {
     throw new Error(`Download failed (${response.status})`)
@@ -242,12 +364,15 @@ async function downloadAsset(
   return writeResponseToFile(response, dest, onProgress)
 }
 
-async function fetchChecksums(release: GithubRelease): Promise<Map<string, { algorithm: 'sha512' | 'sha256'; hash: string }>> {
+async function fetchChecksums(release: GithubRelease): Promise<Map<string, ChecksumEntry>> {
   const asset = release.assets.find((item) => checksumAssetName(item.name))
   if (!asset) return new Map()
-  const response = await githubFetch(asset.browser_download_url, 'application/octet-stream')
-  if (!response.ok) return new Map()
-  return parseChecksumFile(await response.text())
+  try {
+    return parseChecksumFile(await githubText(asset.browser_download_url, 'application/octet-stream'))
+  } catch (error) {
+    console.warn('[app-update] could not load release checksums', error)
+    return new Map()
+  }
 }
 
 async function neutralizeAsars(target: string): Promise<void> {
@@ -278,36 +403,87 @@ async function neutralizeAsars(target: string): Promise<void> {
 async function rmrf(target: string): Promise<void> {
   const fs = diskFs()
   await neutralizeAsars(target)
-  await fs.rm(toFsPath(target), { recursive: true, force: true }).catch(() => undefined)
+  await fs.rm(toFsPath(target), { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)
 }
 
 async function copyOrRename(from: string, to: string): Promise<void> {
   await rmrf(to)
+  await mkdir(dirname(to), { recursive: true })
   try {
-    await rename(toFsPath(from), toFsPath(to))
-  } catch {
-    await mkdir(dirname(to), { recursive: true })
-    await cp(toFsPath(from), toFsPath(to), { recursive: true, force: true })
+    await retryFs(() => rename(toFsPath(from), toFsPath(to)))
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') throw error
+    await retryFs(() => cp(toFsPath(from), toFsPath(to), { recursive: true, force: true }))
     await rmrf(from)
   }
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms))
+async function assertFileSize(path: string, expectedSize: number): Promise<void> {
+  let size: number
+  try {
+    size = (await stat(toFsPath(path))).size
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') throw new Error(UPDATE_FILE_VANISHED_MESSAGE)
+    throw error
+  }
+  if (expectedSize > 0 && size !== expectedSize) {
+    throw new Error(`The update file on disk is the wrong size (${size} of ${expectedSize} bytes)`)
+  }
 }
 
-async function withTimeout(task: Promise<void>, ms: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    await Promise.race([
-      task,
-      new Promise<void>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('timed out')), ms)
-      })
-    ])
-  } finally {
-    if (timer) clearTimeout(timer)
+function verifyDigest(digest: DownloadDigest, asset: GithubReleaseAsset, checksum: ChecksumEntry | null): void {
+  if (asset.size > 0 && digest.received !== asset.size) {
+    throw new Error(`The download was incomplete (${digest.received} of ${asset.size} bytes)`)
   }
+  if (!checksum) return
+  const actual = checksum.algorithm === 'sha256' ? digest.sha256 : digest.sha512
+  if (!hashesMatch(checksum.hash, actual)) {
+    throw new Error('The downloaded update failed checksum verification')
+  }
+}
+
+async function downloadVerifiedAsset(
+  asset: GithubReleaseAsset,
+  checksum: ChecksumEntry | null,
+  dir: string
+): Promise<string> {
+  const finalPath = join(dir, asset.name)
+  const partPath = `${finalPath}.part`
+  let lastError: unknown = null
+  for (let attempt = 1; attempt <= DOWNLOAD_ATTEMPTS; attempt++) {
+    try {
+      await rmrf(partPath)
+      await rmrf(finalPath)
+      setStatus({
+        phase: 'downloading',
+        percent: 0,
+        bytesReceived: 0,
+        bytesTotal: asset.size,
+        error: null
+      })
+      const digest = await downloadAsset(asset.browser_download_url, partPath, (received, total) => {
+        const bytesTotal = total || asset.size
+        const percent = bytesTotal > 0 ? Math.min(69, Math.round((received / bytesTotal) * 69)) : 0
+        if (percent === status.percent && received !== bytesTotal) return
+        setStatus({
+          phase: 'downloading',
+          bytesReceived: received,
+          bytesTotal,
+          percent
+        })
+      })
+      verifyDigest(digest, asset, checksum)
+      await assertFileSize(partPath, asset.size)
+      await retryFs(() => rename(toFsPath(partPath), toFsPath(finalPath)))
+      await assertFileSize(finalPath, asset.size)
+      return finalPath
+    } catch (error) {
+      lastError = error
+      console.warn(`[app-update] download attempt ${attempt} of ${DOWNLOAD_ATTEMPTS} failed`, error)
+      if (attempt < DOWNLOAD_ATTEMPTS) await delay(DOWNLOAD_RETRY_DELAY_MS * attempt)
+    }
+  }
+  throw friendlyError(lastError)
 }
 
 async function waitForPath(target: string, timeoutMs: number): Promise<boolean> {
@@ -325,6 +501,28 @@ function applyAttemptPath(): string {
 
 function pendingNsisSetupPath(): string {
   return join(getAppPaths().userData, 'pending-app-update-setup.exe')
+}
+
+function pendingMarkerPath(): string {
+  return join(getAppPaths().userData, 'pending-app-update.json')
+}
+
+async function readPendingMarker(): Promise<PendingUpdateMarker | null> {
+  try {
+    return parsePendingUpdateMarker(await readFile(toFsPath(pendingMarkerPath()), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+async function writePendingMarker(marker: PendingUpdateMarker): Promise<void> {
+  const file = pendingMarkerPath()
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(toFsPath(file), JSON.stringify(marker), 'utf8')
+}
+
+async function clearPendingMarker(): Promise<void> {
+  await rmrf(pendingMarkerPath())
 }
 
 async function readApplyAttemptMs(): Promise<number | null> {
@@ -389,16 +587,15 @@ async function spawnApplyHelper(config: PreparedApply, version: string): Promise
   const resultFile = resultFilePath()
   await mkdir(dirname(resultFile), { recursive: true })
   await rmrf(resultFile)
-  const dir = join(app.getPath('temp'), `${APPLY_PREFIX}${process.pid}`)
+  const dir = join(app.getPath('temp'), `${APPLY_PREFIX}${process.pid}-${Date.now()}`)
   await mkdir(dir, { recursive: true })
   const readyFile = join(dir, 'ready.txt')
-  await rmrf(readyFile)
   const payload = { ...config, pid: process.pid, version, resultFile, readyFile }
 
   if (process.platform === 'win32') {
     const ps1 = join(dir, 'apply.ps1')
     const cmd = join(dir, 'apply.cmd')
-    await writeFile(ps1, `\uFEFF${windowsApplyCommand(payload)}`, 'utf8')
+    await writeFile(ps1, `﻿${windowsApplyCommand(payload)}`, 'utf8')
     await writeFile(cmd, windowsApplyCmdContents(), 'utf8')
     await launchWindowsApplyHelper(cmd, readyFile)
     return readyFile
@@ -416,7 +613,7 @@ async function runApplyAndExit(config: PreparedApply, version: string): Promise<
   applyingUpdate = true
   await writeApplyAttempt()
   if (beforeExitHook) {
-    await withTimeout(beforeExitHook(), BEFORE_EXIT_TIMEOUT_MS).catch((error) => {
+    await withDeadline(beforeExitHook(), BEFORE_EXIT_TIMEOUT_MS, 'timed out').catch((error) => {
       console.warn('[app-update] pre-exit cleanup failed', error)
     })
   }
@@ -429,7 +626,7 @@ async function runApplyAndExit(config: PreparedApply, version: string): Promise<
   app.exit(0)
 }
 
-async function pendingPreparedApply(kind: AppInstallKind): Promise<PreparedApply | null> {
+function stagedApply(kind: AppInstallKind): PreparedApply | null {
   const exeName = executableName()
   if (kind === 'dev') return null
   if (kind === 'nsis') {
@@ -477,6 +674,22 @@ async function pendingPreparedApply(kind: AppInstallKind): Promise<PreparedApply
   }
 }
 
+async function discardStagedUpdate(prepared: PreparedApply | null): Promise<void> {
+  if (prepared?.nextDir) await rmrf(prepared.nextDir)
+  await clearPendingMarker()
+}
+
+async function pendingPreparedApply(kind: AppInstallKind): Promise<PendingApply | null> {
+  const prepared = stagedApply(kind)
+  if (!prepared) return null
+  const marker = await readPendingMarker()
+  if (!marker || marker.kind !== kind || !isRemoteAppVersionNewer(app.getVersion(), marker.version)) {
+    await discardStagedUpdate(prepared)
+    return null
+  }
+  return { prepared, version: marker.version }
+}
+
 function releaseAppDirLock(): void {
   try {
     process.chdir(app.getPath('temp'))
@@ -514,6 +727,7 @@ async function cleanupNamed(target: string): Promise<void> {
 let staleCleanupFollowup = false
 
 async function cleanupStaleOnce(): Promise<void> {
+  if (applyingUpdate) return
   const kind = currentInstallKind()
   const root = appRootForKind(kind)
   await cleanupNamed(`${root}.old`)
@@ -521,9 +735,9 @@ async function cleanupStaleOnce(): Promise<void> {
   try {
     const names = await readdir(temp)
     await Promise.all(
-      names
-        .filter((name) => name.startsWith(TEMP_PREFIX) || name.startsWith(APPLY_PREFIX))
-        .map((name) => rmrf(join(temp, name)))
+      staleUpdateTempNames(names, [TEMP_PREFIX, APPLY_PREFIX], process.pid).map((name) =>
+        rmrf(join(temp, name))
+      )
     )
   } catch {
     /* ignore */
@@ -544,7 +758,7 @@ export async function cleanupStaleAppUpdates(): Promise<void> {
 }
 
 export async function resumeInterruptedAppUpdate(): Promise<boolean> {
-  if (!app.isPackaged || busy) return false
+  if (!app.isPackaged || installing) return false
   const pending = await pendingPreparedApply(currentInstallKind())
   if (!pending) return false
   const lastAttemptMs = await readApplyAttemptMs()
@@ -557,19 +771,19 @@ export async function resumeInterruptedAppUpdate(): Promise<boolean> {
   ) {
     return false
   }
-  busy = true
+  installing = true
   setStatus({ phase: 'restarting', percent: 100, error: null })
   try {
-    await runApplyAndExit(pending, status.latestVersion || app.getVersion())
+    await runApplyAndExit(pending.prepared, pending.version)
     return true
   } catch (error) {
-    busy = false
+    installing = false
     applyingUpdate = false
     setStatus({
       phase: 'error',
       available: true,
-      canInstall: true,
-      error: error instanceof Error ? error.message : String(error)
+      latestVersion: pending.version,
+      error: errorMessage(error)
     })
     return false
   }
@@ -584,11 +798,7 @@ export function getAppUpdateStatus(): AppUpdateStatus {
   return status
 }
 
-export async function checkForAppUpdate(): Promise<AppUpdateStatus> {
-  if (busy && (status.phase === 'downloading' || status.phase === 'preparing' || status.phase === 'restarting')) {
-    return status
-  }
-  busy = true
+async function runUpdateCheck(): Promise<AppUpdateStatus> {
   lastAsset = null
   lastChecksum = null
   setStatus({ phase: 'checking', error: null, percent: 0, bytesReceived: 0, bytesTotal: 0 })
@@ -629,20 +839,36 @@ export async function checkForAppUpdate(): Promise<AppUpdateStatus> {
   } catch (error) {
     return setStatus({
       phase: 'error',
-      error: error instanceof Error ? error.message : String(error)
+      error: friendlyAppUpdateError(errorMessage(error), null)
     })
-  } finally {
-    busy = false
   }
 }
 
-async function preparePayload(kind: AppInstallKind, archivePath: string, tempRoot: string): Promise<PreparedApply> {
+export function checkForAppUpdate(): Promise<AppUpdateStatus> {
+  if (installing) return Promise.resolve(status)
+  if (!checkInFlight) {
+    checkInFlight = runUpdateCheck().finally(() => {
+      checkInFlight = null
+    })
+  }
+  return checkInFlight
+}
+
+async function preparePayload(
+  kind: AppInstallKind,
+  archivePath: string,
+  tempRoot: string,
+  expectedSize: number
+): Promise<PreparedApply> {
   const exeName = executableName()
   const root = appRootForKind(kind)
 
   if (kind === 'nsis') {
     const pending = pendingNsisSetupPath()
-    await copyOrRename(archivePath, pending)
+    await friendly(async () => {
+      await copyOrRename(archivePath, pending)
+      await assertFileSize(pending, expectedSize)
+    })
     const dst = dirname(process.execPath)
     return {
       mode: 'nsis',
@@ -659,7 +885,10 @@ async function preparePayload(kind: AppInstallKind, archivePath: string, tempRoo
   if (kind === 'appimage' || kind === 'portableExe') {
     const dst = root
     const next = `${dst}.new`
-    await copyOrRename(archivePath, next)
+    await friendly(async () => {
+      await copyOrRename(archivePath, next)
+      await assertFileSize(next, expectedSize)
+    })
     await chmod(next, 0o755).catch(() => undefined)
     return {
       mode: 'file',
@@ -699,7 +928,7 @@ async function preparePayload(kind: AppInstallKind, archivePath: string, tempRoo
   }
   const payload = located.root ? join(extracted, located.root) : extracted
   const nextDir = `${root}.next`
-  await copyOrRename(payload, nextDir)
+  await friendly(() => copyOrRename(payload, nextDir))
   return {
     mode: 'dir',
     src: nextDir,
@@ -713,80 +942,59 @@ async function preparePayload(kind: AppInstallKind, archivePath: string, tempRoo
 }
 
 export async function downloadAndInstallAppUpdate(): Promise<AppUpdateStatus> {
-  if (busy) return status
+  if (installing) return status
   if (!app.isPackaged) {
     return setStatus({ phase: 'error', error: 'Packaged builds can install updates. Dev mode is already running from source.' })
   }
-  const kind = currentInstallKind()
-  const pending = await pendingPreparedApply(kind)
-  if (!pending) {
-    if (!status.available || !lastAsset) {
-      const checked = await checkForAppUpdate()
-      if (!checked.available || !lastAsset) return checked
-    }
-    if (!lastAsset) {
-      return setStatus({ phase: 'error', error: 'No update file is available for this system.' })
-    }
-  }
-
-  busy = true
-  const tempRoot = pending ? '' : join(app.getPath('temp'), `${TEMP_PREFIX}${process.pid}-${Date.now()}`)
+  installing = true
+  let tempRoot = ''
   try {
-    let prepared = pending
-    if (!prepared) {
+    if (checkInFlight) await checkInFlight
+    const kind = currentInstallKind()
+    let pending = await pendingPreparedApply(kind)
+    if (pending && status.latestVersion && isRemoteAppVersionNewer(pending.version, status.latestVersion)) {
+      await discardStagedUpdate(pending.prepared)
+      pending = null
+    }
+
+    let prepared: PreparedApply
+    let version: string
+    if (pending) {
+      prepared = pending.prepared
+      version = pending.version
+      setStatus({ phase: 'preparing', percent: 90, error: null })
+    } else {
+      if (!status.available || !lastAsset) {
+        const checked = await runUpdateCheck()
+        if (!checked.available || !lastAsset) {
+          installing = false
+          return checked
+        }
+      }
       const asset = lastAsset
-      if (!asset) {
+      const checksum = lastChecksum
+      const targetVersion = status.latestVersion
+      if (!asset || !targetVersion) {
         throw new Error('No update file is available for this system.')
       }
+      tempRoot = join(app.getPath('temp'), `${TEMP_PREFIX}${process.pid}-${Date.now()}`)
       await mkdir(tempRoot, { recursive: true })
-      const dest = join(tempRoot, asset.name)
-      setStatus({
-        phase: 'downloading',
-        percent: 0,
-        bytesReceived: 0,
-        bytesTotal: asset.size,
-        error: null
-      })
-      const digest = await downloadAsset(asset.browser_download_url, dest, (received, total) => {
-        const bytesTotal = total || asset.size
-        const percent = bytesTotal > 0 ? Math.min(69, Math.round((received / bytesTotal) * 69)) : 0
-        if (percent === status.percent && received !== bytesTotal) return
-        setStatus({
-          phase: 'downloading',
-          bytesReceived: received,
-          bytesTotal,
-          percent
-        })
-      })
-      if (lastChecksum) {
-        let actual = digest
-        if (lastChecksum.algorithm === 'sha256') {
-          actual = createHash('sha256').update(await readFile(toFsPath(dest))).digest('hex')
-        }
-        if (!hashesMatch(lastChecksum.hash, actual)) {
-          throw new Error('The downloaded update failed checksum verification')
-        }
-      }
-      const size = (await stat(toFsPath(dest))).size
-      if (asset.size > 0 && size !== asset.size) {
-        throw new Error('The downloaded update is the wrong size')
-      }
-
+      const downloaded = await downloadVerifiedAsset(asset, checksum, tempRoot)
       setStatus({ phase: 'preparing', percent: 75 })
-      prepared = await preparePayload(kind, dest, tempRoot)
-    } else {
-      setStatus({ phase: 'preparing', percent: 90, error: null })
+      await writePendingMarker({ version: targetVersion, kind })
+      prepared = await preparePayload(kind, downloaded, tempRoot, asset.size)
+      version = targetVersion
     }
     setStatus({ phase: 'restarting', percent: 100 })
-    await runApplyAndExit(prepared, status.latestVersion || app.getVersion())
+    await runApplyAndExit(prepared, version)
     return status
   } catch (error) {
     if (tempRoot) await rmrf(tempRoot)
-    busy = false
+    installing = false
     applyingUpdate = false
     return setStatus({
       phase: 'error',
-      error: error instanceof Error ? error.message : String(error)
+      error: errorMessage(error)
     })
   }
 }
@@ -802,9 +1010,12 @@ export async function startAppUpdateService(): Promise<void> {
   await checkForAppUpdate().catch((error) => {
     console.warn('[app-update] check failed', error)
   })
-  if (await pendingPreparedApply(currentInstallKind())) {
+  if (installing) return
+  const pending = await pendingPreparedApply(currentInstallKind())
+  if (pending) {
     setStatus({
       available: true,
+      latestVersion: status.latestVersion || pending.version,
       phase: status.phase === 'error' ? 'error' : 'available',
       error:
         status.phase === 'error'

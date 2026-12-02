@@ -1,9 +1,12 @@
 import { BrowserWindow, shell } from 'electron'
 import { isF95DownloadGate } from '@shared/download-providers'
+import { freshGateLink, isStaleGateLink } from '@shared/f95-gate-links'
 import { appIcon } from '../app-icon'
 import { isUsableWindow } from '../windows'
 import { coalesceInflight } from './inflight'
 import { usableDestination } from './masked'
+import { rememberedGateLink } from './gate-links'
+import { fetchThreadDetails } from './thread'
 
 const CHECK_TIMEOUT_MS = 15 * 60 * 1000
 const QUIET_MS = 10_000
@@ -11,9 +14,20 @@ const POLL_MS = 250
 const CLICK_SETTLE_MS = 300
 const CLICK_RETRY_MS = 3_000
 const MAX_CLICKS = 3
+const REFRESH_MAX_AGE_MS = 5 * 60 * 1000
+
+const EXPIRED = 'expired'
+type GateOutcome = string | null | typeof EXPIRED
+
+export class GateLinkExpiredError extends Error {
+  constructor() {
+    super('This download link has expired. Reload the game page and try again.')
+    this.name = 'GateLinkExpiredError'
+  }
+}
 
 const resolved = new Map<string, string>()
-const inflight = new Map<string, Promise<string | null>>()
+const inflight = new Map<string, Promise<GateOutcome>>()
 
 function gateKey(pageUrl: string): string {
   try {
@@ -28,16 +42,51 @@ export function resolvedGateDestination(pageUrl: string): string | null {
   return resolved.get(gateKey(pageUrl)) ?? null
 }
 
-export async function resolveF95DownloadGate(pageUrl: string): Promise<string | null> {
+export async function resolveF95DownloadGate(
+  pageUrl: string,
+  threadId?: number
+): Promise<string | null> {
   if (!isF95DownloadGate(pageUrl)) return pageUrl
-  const key = gateKey(pageUrl)
-  const known = resolved.get(key)
+  const known = resolvedGateDestination(pageUrl)
   if (known) return known
+  const canRefresh = Boolean(threadId && threadId > 0)
+  let link = pageUrl
+  let refreshed = false
+  if (canRefresh && isStaleGateLink(link)) {
+    refreshed = true
+    link = (await refreshGateLink(threadId as number, pageUrl)) ?? link
+  }
+  let outcome = await passGate(link)
+  if (outcome === EXPIRED && canRefresh && !refreshed) {
+    const next = await refreshGateLink(threadId as number, pageUrl)
+    if (next && next !== link) {
+      link = next
+      outcome = await passGate(link)
+    }
+  }
+  if (outcome === EXPIRED) throw new GateLinkExpiredError()
+  if (outcome) resolved.set(gateKey(pageUrl), outcome)
+  return outcome
+}
+
+function passGate(pageUrl: string): Promise<GateOutcome> {
+  const key = gateKey(pageUrl)
   return coalesceInflight(inflight, key, async () => {
-    const dest = await waitForCheck(pageUrl)
-    if (dest) resolved.set(key, dest)
-    return dest
+    const outcome = await waitForCheck(pageUrl)
+    if (outcome && outcome !== EXPIRED) resolved.set(key, outcome)
+    return outcome
   })
+}
+
+async function refreshGateLink(threadId: number, stale: string): Promise<string | null> {
+  const previous = rememberedGateLink(stale)
+  try {
+    const details = await fetchThreadDetails(threadId, { maxAgeMs: REFRESH_MAX_AGE_MS })
+    return freshGateLink(stale, details.downloads, previous)
+  } catch (error) {
+    console.warn('[f95] could not refresh download link', error)
+    return null
+  }
 }
 
 export function publicSourceLinks(urls: readonly string[]): string[] {
@@ -67,6 +116,7 @@ type GateSnapshot = {
   href: string | null
   disabled: boolean
   check: boolean
+  expired: boolean
 }
 
 const READ_GATE = `(() => {
@@ -83,7 +133,8 @@ const READ_GATE = `(() => {
       'iframe[src*="hcaptcha"], iframe[src*="recaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare"], .h-captcha, .g-recaptcha, .cf-turnstile, #challenge-form, form[action*="login"]'
     )
   )
-  if (!el) return { found: false, href: null, disabled: false, check: check }
+  var expired = /download link has expired/i.test(document.body ? document.body.innerText || '' : '')
+  if (!el) return { found: false, href: null, disabled: false, check: check, expired: expired }
   var href =
     el.getAttribute('data-href') ||
     el.getAttribute('data-url') ||
@@ -95,7 +146,7 @@ const READ_GATE = `(() => {
       el.getAttribute('aria-disabled') === 'true' ||
       /\\bis-disabled\\b|\\bdisabled\\b/.test(el.className || '')
   )
-  return { found: true, href: href, disabled: disabled, check: check }
+  return { found: true, href: href, disabled: disabled, check: check, expired: expired }
 })()`
 
 const CLICK_GATE = `(() => {
@@ -117,7 +168,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function waitForCheck(pageUrl: string): Promise<string | null> {
+function waitForCheck(pageUrl: string): Promise<GateOutcome> {
   const parent = BrowserWindow.getFocusedWindow()
   const win = new BrowserWindow({
     width: 1000,
@@ -142,7 +193,7 @@ function waitForCheck(pageUrl: string): Promise<string | null> {
     let revealed = false
     const timer = setTimeout(() => finish(null), CHECK_TIMEOUT_MS)
 
-    function finish(href: string | null): void {
+    function finish(href: GateOutcome): void {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -206,6 +257,10 @@ function waitForCheck(pageUrl: string): Promise<string | null> {
           const fromLink = snap?.href ? destination(snap.href) : null
           if (fromLink) {
             finish(fromLink)
+            return
+          }
+          if (snap?.expired && !snap.found) {
+            finish(EXPIRED)
             return
           }
           if (snap?.check && (!snap.found || snap.disabled)) reveal()

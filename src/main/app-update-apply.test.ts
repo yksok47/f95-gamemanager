@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import {
   APPLY_RESUME_COOLDOWN_MS,
+  UPDATE_FILE_LOCKED_MESSAGE,
+  UPDATE_FILE_VANISHED_MESSAGE,
+  friendlyAppUpdateError,
+  isTransientFsErrorCode,
+  parsePendingUpdateMarker,
   shouldResumePendingUpdate,
+  staleUpdateTempNames,
   trashAsarName,
   unixApplyScript,
   unixDetachedLaunchArgs,
@@ -61,6 +67,84 @@ describe('shouldResumePendingUpdate', () => {
   })
 })
 
+describe('staleUpdateTempNames', () => {
+  const prefixes = ['f95-gamemanager-update-', 'f95-gamemanager-apply-update-']
+
+  test('never deletes folders owned by the running process', () => {
+    const names = [
+      'f95-gamemanager-update-14768-1794636091280',
+      'f95-gamemanager-apply-update-14768',
+      'f95-gamemanager-apply-update-14768-1794636091999'
+    ]
+    expect(staleUpdateTempNames(names, prefixes, 14768)).toEqual([])
+  })
+
+  test('deletes folders left by other processes', () => {
+    const names = [
+      'f95-gamemanager-update-900-1794636091280',
+      'f95-gamemanager-apply-update-900',
+      'f95-gamemanager-update-147680-1',
+      'unrelated-folder'
+    ]
+    expect(staleUpdateTempNames(names, prefixes, 14768)).toEqual([
+      'f95-gamemanager-update-900-1794636091280',
+      'f95-gamemanager-apply-update-900',
+      'f95-gamemanager-update-147680-1'
+    ])
+  })
+})
+
+describe('isTransientFsErrorCode', () => {
+  test('retries lock-style errors only', () => {
+    expect(isTransientFsErrorCode('EBUSY')).toBe(true)
+    expect(isTransientFsErrorCode('EPERM')).toBe(true)
+    expect(isTransientFsErrorCode('ENOENT')).toBe(false)
+    expect(isTransientFsErrorCode('EXDEV')).toBe(false)
+    expect(isTransientFsErrorCode(null)).toBe(false)
+  })
+})
+
+describe('friendlyAppUpdateError', () => {
+  test('explains a vanished download instead of showing a raw ENOENT', () => {
+    expect(
+      friendlyAppUpdateError("ENOENT: no such file or directory, stat 'C:\\Temp\\setup.exe'", 'ENOENT')
+    ).toBe(UPDATE_FILE_VANISHED_MESSAGE)
+  })
+
+  test('explains locked files', () => {
+    expect(friendlyAppUpdateError('EBUSY: resource busy or locked', 'EBUSY')).toBe(
+      UPDATE_FILE_LOCKED_MESSAGE
+    )
+  })
+
+  test('explains GitHub rate limits', () => {
+    expect(friendlyAppUpdateError('GitHub returned 403: API rate limit exceeded for 1.2.3.4')).toContain(
+      'Try again in an hour'
+    )
+  })
+
+  test('keeps other messages unchanged', () => {
+    expect(friendlyAppUpdateError('Download failed (500)')).toBe('Download failed (500)')
+  })
+})
+
+describe('parsePendingUpdateMarker', () => {
+  test('reads a valid marker', () => {
+    expect(parsePendingUpdateMarker('{"version":"1.13.1","kind":"nsis"}')).toEqual({
+      version: '1.13.1',
+      kind: 'nsis'
+    })
+  })
+
+  test('rejects broken or incomplete markers', () => {
+    expect(parsePendingUpdateMarker('')).toBe(null)
+    expect(parsePendingUpdateMarker('not json')).toBe(null)
+    expect(parsePendingUpdateMarker('{"version":"1.13.1"}')).toBe(null)
+    expect(parsePendingUpdateMarker('{"version":" ","kind":"nsis"}')).toBe(null)
+    expect(parsePendingUpdateMarker('null')).toBe(null)
+  })
+})
+
 describe('windows helper launch', () => {
   test('uses cmd start so the helper is not a child of Electron', () => {
     expect(windowsCmdStartArgs('C:\\Temp\\apply.cmd')).toEqual([
@@ -96,6 +180,15 @@ describe('windowsApplyCommand', () => {
     expect(script).toContain('Rename-Item')
     expect(script).toContain('Start-App')
     expect(script).not.toMatch(/\$pid\s*=/)
+  })
+
+  test('takes an exclusive lock so a second launch of the helper exits', () => {
+    const script = windowsApplyCommand(config)
+    expect(script).toContain("Join-Path $PSScriptRoot 'apply.lock'")
+    expect(script).toContain('[System.IO.FileShare]::None')
+    expect(script.indexOf('apply.lock')).toBeLessThan(
+      script.indexOf("Set-Content -LiteralPath $readyFile")
+    )
   })
 
   test('waits for app.asar to unlock and removes .old before relaunching', () => {

@@ -26,6 +26,7 @@ import { lookupGame, isWeakCover } from './f95/lookup'
 import { pickLikeCount, pickViewCount, saneLikeCount, saneViewCount } from '@shared/counts'
 import { parseGameTitle, sleep } from './f95/parse'
 import { getAppPaths } from './paths'
+import { getCookie } from './session-store'
 import { sendToRenderer } from './windows'
 import { notifyUserDataChanged } from './cloud-user-data/notify'
 import { tombstoneSubscription, touchSubscription } from './cloud-user-data/state'
@@ -430,6 +431,7 @@ export async function mergeImportedSubscriptions(entries: Subscription[]): Promi
 }
 
 export async function enrichIncompleteSubscriptions(): Promise<Subscription[]> {
+  if (!getCookie('xf_user')) return readStore()
   if (enriching) return enriching
   enriching = runEnrichment().finally(() => {
     enriching = null

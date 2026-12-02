@@ -42,6 +42,8 @@ import LibraryPage from './pages/LibraryPage'
 import StoragePage, { type StorageOpenTab } from './pages/StoragePage'
 import GameDetailsPage from './pages/GameDetailsPage'
 import LoginPage from './pages/LoginPage'
+import SignInPrompt from './components/SignInPrompt'
+import { AuthModeProvider } from './lib/auth-mode'
 import SettingsPage from './pages/SettingsPage'
 import { isActiveDownload, isActiveP2pDownload, collectThreadDownloads } from './lib/downloads'
 import { DownloadProgressProvider } from './lib/download-progress'
@@ -213,6 +215,10 @@ function overlayDetailsSummary(
 
 export default function App(): JSX.Element {
   const [session, setSession] = useState<AuthSession | null>(null)
+  const [guestMode, setGuestModeState] = useState(false)
+  const guest = Boolean(session && !session.loggedIn && guestMode)
+  const guestRef = useRef(guest)
+  guestRef.current = guest
   const [twoStep, setTwoStep] = useState<TwoStepChallenge | null>(null)
   const [busy, setBusy] = useState(false)
   const [view, setView] = useState<AppView>('roster')
@@ -484,8 +490,12 @@ export default function App(): JSX.Element {
 
     async function restore(): Promise<void> {
       try {
-        const next = await window.api.auth.getSession()
-        if (next.loggedIn) {
+        const [next, storedGuestMode] = await Promise.all([
+          window.api.auth.getSession(),
+          window.api.auth.getGuestMode().catch(() => false)
+        ])
+        if (!cancelled) setGuestModeState(!next.loggedIn && storedGuestMode)
+        if (next.loggedIn || storedGuestMode) {
           const [games, nextSettings, nextRoster] = await Promise.all([
             window.api.subscriptions.list(),
             window.api.settings.get(),
@@ -499,7 +509,7 @@ export default function App(): JSX.Element {
             setPinnedGames(pins)
             setDetailsWindows(windowsFromPins(pins, games))
             setSession(next)
-            void window.api.subscriptions.startSync().catch(() => undefined)
+            if (next.loggedIn) void window.api.subscriptions.startSync().catch(() => undefined)
           }
         } else if (!cancelled) {
           setSession(next)
@@ -524,6 +534,7 @@ export default function App(): JSX.Element {
       return
     }
     setTwoStep(null)
+    setGuestMode(false)
     setSession(result.session)
     const [games] = await Promise.all([
       window.api.subscriptions.list(),
@@ -576,6 +587,36 @@ export default function App(): JSX.Element {
     }
   }, [view, p2pEnabled])
 
+  function setGuestMode(enabled: boolean): void {
+    setGuestModeState(enabled)
+    void window.api.auth.setGuestMode(enabled).catch(() => undefined)
+  }
+
+  const handleContinueAsGuest = useCallback(async (): Promise<void> => {
+    setTwoStep(null)
+    setGuestMode(true)
+    try {
+      const [games, nextSettings, nextRoster] = await Promise.all([
+        window.api.subscriptions.list(),
+        window.api.settings.get(),
+        window.api.roster.list()
+      ])
+      setSubscriptions(games)
+      setSettings(nextSettings)
+      setRoster(nextRoster)
+      const pins = loadTaskbarPins()
+      setPinnedGames(pins)
+      setDetailsWindows(windowsFromPins(pins, games))
+    } catch (err) {
+      notifyError(errorMessage(err))
+    }
+  }, [])
+
+  const handleSignIn = useCallback((): void => {
+    setGuestMode(false)
+    setVisibleThreadIds([])
+  }, [])
+
   const handleLogout = useCallback(async (): Promise<void> => {
     const next = await window.api.auth.logout()
     setSession(next)
@@ -588,6 +629,7 @@ export default function App(): JSX.Element {
   }, [])
 
   const handleSessionExpired = useCallback(async (): Promise<void> => {
+    if (guestRef.current) return
     setSubscriptions([])
     setRoster([])
     setView('roster')
@@ -782,26 +824,27 @@ export default function App(): JSX.Element {
     <div className="center-screen">
       <PageLoading label="Checking saved session" />
     </div>
-  ) : !session.loggedIn ? (
+  ) : !session.loggedIn && !guest ? (
     <LoginPage
       busy={busy}
+      onContinueAsGuest={() => void handleContinueAsGuest()}
       onSubmit={handleLogin}
       twoStep={twoStep}
       onSubmitTwoStep={handleTwoStepSubmit}
       onSwitchTwoStepProvider={handleTwoStepProvider}
       onCancelTwoStep={handleTwoStepCancel}
-      currentVersion={appUpdate.currentVersion}
-      latestVersion={appUpdate.latestVersion}
+      appUpdate={appUpdate}
     />
   ) : (
+    <AuthModeProvider signedIn={!guest} requestSignIn={handleSignIn}>
     <div className={view !== 'downloads' && activeDownloadCount ? 'app-shell app-shell-dock' : 'app-shell'}>
       <DownloadProgressProvider value={pendingDownloads}>
-      <ConfirmHost />
       <FilePickHost />
       <AppNav
         view={view}
         username={session.username}
         userId={session.userId}
+        guest={guest}
         updatesCount={updatesCount}
         downloadCount={activeDownloadCount}
         showUploads={p2pEnabled}
@@ -813,6 +856,7 @@ export default function App(): JSX.Element {
           setView(next)
         }}
         onLogout={() => void handleLogout()}
+        onSignIn={handleSignIn}
       />
       <footer className="app-footer">
         <FooterSlot />
@@ -827,7 +871,12 @@ export default function App(): JSX.Element {
         <FooterDockSlot />
       </footer>
       <main className="app-main">
-      {view === 'catalog' ? (
+      {view === 'catalog' && guest ? (
+        <SignInPrompt variant="page" title="The catalog lives on F95zone">
+          Sign in to browse and search new games, follow threads and download updates. Your library, roster
+          and saves work without an account.
+        </SignInPrompt>
+      ) : view === 'catalog' ? (
         <CatalogPage
           followedIds={followedIds}
           archivedIds={archivedIds}
@@ -1063,11 +1112,13 @@ export default function App(): JSX.Element {
       )}
       </DownloadProgressProvider>
     </div>
+    </AuthModeProvider>
   )
 
   return (
     <>
       <ErrorNotificationHost />
+      <ConfirmHost />
       {body}
     </>
   )

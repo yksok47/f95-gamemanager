@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { CatalogFilters, CatalogPrefix, CatalogTag } from '@shared/types'
 import { decodeHtmlEntities } from '@shared/engines'
 import { FALLBACK_PREFIXES } from '@shared/prefixes'
+import { useSignedIn } from './auth-mode'
 
 let cachedPrefixes: CatalogPrefix[] | null = null
 let cachedTags: CatalogTag[] | null = null
@@ -30,20 +31,25 @@ async function loadFilters(): Promise<{ prefixes: CatalogPrefix[]; tags: Catalog
       cachedTags = decodeTags(filters.tags)
       return { prefixes: cachedPrefixes, tags: cachedTags }
     })
-    .catch(() => ({
-      prefixes: FALLBACK_PREFIXES,
-      tags: cachedTags ?? []
-    }))
+    .catch(() => {
+      pending = null
+      return {
+        prefixes: FALLBACK_PREFIXES,
+        tags: cachedTags ?? []
+      }
+    })
   return pending
 }
 
 export function useCatalogFilters(): CatalogFilters {
+  const signedIn = useSignedIn()
   const [filters, setFilters] = useState<CatalogFilters>({
     prefixes: cachedPrefixes ?? FALLBACK_PREFIXES,
     tags: cachedTags ?? []
   })
 
   useEffect(() => {
+    if (!signedIn) return
     let cancelled = false
     void loadFilters().then((next) => {
       if (!cancelled) setFilters(next)
@@ -51,7 +57,7 @@ export function useCatalogFilters(): CatalogFilters {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [signedIn])
 
   return filters
 }
@@ -61,9 +67,11 @@ export function useCatalogPrefixes(): CatalogPrefix[] {
 }
 
 export function useCatalogTags(): CatalogTag[] {
+  const signedIn = useSignedIn()
   const [tags, setTags] = useState<CatalogTag[]>(cachedTags ?? [])
 
   useEffect(() => {
+    if (!signedIn) return
     let cancelled = false
     void loadFilters().then((next) => {
       if (!cancelled) setTags(next.tags)
@@ -71,7 +79,7 @@ export function useCatalogTags(): CatalogTag[] {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [signedIn])
 
   return tags
 }

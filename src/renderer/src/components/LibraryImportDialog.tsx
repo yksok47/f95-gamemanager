@@ -4,6 +4,7 @@ import { engineFromPrefixIds } from '@shared/prefixes'
 import type { LibraryImportCandidate, LibraryImportGameGuess } from '@shared/types'
 import type { PackageConsensus, PackageInstallTags, PackageVersionWeight } from '@shared/p2p'
 import { notifyCaught } from './ErrorNotifications'
+import { useSignedIn } from '../lib/auth-mode'
 import P2pApproveTagsForm from './P2pApproveTagsForm'
 import { formatBytes } from '../lib/downloads'
 
@@ -92,6 +93,7 @@ export default function LibraryImportDialog({
   const hint = candidate.guessedTitle || folderSearchHint(candidate.filename)
   const [query, setQuery] = useState(hint)
   const [search, setSearch] = useState(hint)
+  const signedIn = useSignedIn()
   const [games, setGames] = useState<SearchHit[]>([])
   const [loading, setLoading] = useState(Boolean(hint.trim().length >= 2) && !candidate.guess)
   const [searchError, setSearchError] = useState(false)
@@ -177,6 +179,10 @@ export default function LibraryImportDialog({
         })
       }
       if (!cancelled) setGames(local)
+      if (!signedIn) {
+        if (!cancelled) setLoading(false)
+        return
+      }
 
       try {
         const page = await window.api.catalog.list({
@@ -225,7 +231,7 @@ export default function LibraryImportDialog({
     return () => {
       cancelled = true
     }
-  }, [search, searching])
+  }, [search, searching, signedIn])
 
   useEffect(() => {
     function onKey(event: KeyboardEvent): void {
@@ -412,7 +418,9 @@ export default function LibraryImportDialog({
                 <p className="muted">
                   {searchError
                     ? 'Catalog search failed. Try again.'
-                    : 'No games matched that search. Try different keywords.'}
+                    : signedIn
+                      ? 'No games matched that search. Try different keywords.'
+                      : 'None of your followed games matched. Sign in to F95zone to search the full catalog.'}
                 </p>
               )}
             </div>

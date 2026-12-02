@@ -6,6 +6,7 @@ import { engineFromTitle, normalizeEngine } from '@shared/engines'
 import { parseGameTitle } from './parse'
 import { isWeakCover } from './lookup'
 import { composeFirstPost, emptyFirstPost } from './parser/composeFirstPost'
+import { rememberGateLinks } from './gate-links'
 import { parseFirstPostDocument } from './parser/firstPost/firstPostParser'
 import {
   documentHasReviewNodes,
@@ -34,10 +35,14 @@ const reviewsInflight = new Map<string, Promise<ThreadReviewsPage>>()
  * are all parsed from that document. Dedicated `/reviews` is only fetched
  * when paginating via `fetchThreadReviews`.
  */
-export async function fetchThreadDetails(threadId: number): Promise<ThreadDetails> {
+export async function fetchThreadDetails(
+  threadId: number,
+  options: { maxAgeMs?: number } = {}
+): Promise<ThreadDetails> {
   const cacheKey = `${CACHE_VERSION}:${threadId}`
   const cached = detailsCache.get(cacheKey)
-  if (cached && Date.now() - cached.at < DETAILS_TTL_MS) return cached.value
+  const maxAge = Math.min(options.maxAgeMs ?? DETAILS_TTL_MS, DETAILS_TTL_MS)
+  if (cached && Date.now() - cached.at < maxAge) return cached.value
 
   const inflight = detailsInflight.get(threadId)
   if (inflight) return inflight
@@ -99,6 +104,7 @@ async function loadThreadDetails(threadId: number): Promise<ThreadDetails> {
 
   const firstPostHtml = parseFirstPostDocument($)
   const post = firstPostHtml ? composeFirstPost(firstPostHtml, threadId) : emptyFirstPost()
+  rememberGateLinks(post.downloads)
 
   const cover = resolveCover(post.banner, page.ogImage)
   // Reviews from the thread document only — no /reviews fetch on modal open.

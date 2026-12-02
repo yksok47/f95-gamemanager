@@ -49,7 +49,7 @@ export async function resolveConnectorDownload(
 ): Promise<ConnectorDownloadResult> {
   let href = pageUrl
   if (isF95DownloadGate(href)) {
-    const passed = await resolveF95DownloadGate(href)
+    const passed = await resolveF95DownloadGate(href, context?.threadId)
     if (!passed) return 'cancel'
     href = passed
   }

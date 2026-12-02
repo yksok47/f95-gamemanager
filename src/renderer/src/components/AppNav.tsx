@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type JSX } from 'react'
 import appIcon from '../assets/icon.png'
 import { MenuPopover } from './MenuPopover'
 import { ToolbarSlot } from './ToolbarPortal'
-import { DownloadIcon, FullscreenIcon, RefreshIcon, SettingsIcon, StorageIcon, UploadIcon, CatalogIcon, FollowedIcon, UpdatesIcon, RosterIcon, LibraryIcon } from './ToolbarIcons'
+import { LockIcon, DownloadIcon, FullscreenIcon, RefreshIcon, SettingsIcon, StorageIcon, UploadIcon, CatalogIcon, FollowedIcon, UpdatesIcon, RosterIcon, LibraryIcon } from './ToolbarIcons'
 
 export type AppView = 'roster' | 'updates' | 'library' | 'followed' | 'catalog' | 'storage' | 'downloads' | 'uploads' | 'settings'
 
@@ -10,6 +10,7 @@ type AppNavProps = {
   view: AppView
   username: string | null
   userId: string | null
+  guest?: boolean
   updatesCount: number
   downloadCount: number
   showUploads?: boolean
@@ -19,6 +20,7 @@ type AppNavProps = {
   updatesChecking?: boolean
   onViewChange: (view: AppView) => void
   onLogout: () => void
+  onSignIn: () => void
 }
 
 function displayName(username: string | null, userId: string | null): string {
@@ -40,6 +42,7 @@ export default function AppNav({
   view,
   username,
   userId,
+  guest = false,
   updatesCount,
   downloadCount,
   showUploads = false,
@@ -48,13 +51,14 @@ export default function AppNav({
   storageScanning = false,
   updatesChecking = false,
   onViewChange,
-  onLogout
+  onLogout,
+  onSignIn
 }: AppNavProps): JSX.Element {
   const [accountOpen, setAccountOpen] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [testEnvId, setTestEnvId] = useState<string | null>(null)
   const avatarRef = useRef<HTMLButtonElement>(null)
-  const name = displayName(username, userId)
+  const name = guest ? 'Not signed in' : displayName(username, userId)
 
   useEffect(() => {
     void window.api.testEnv.status().then((status) => setTestEnvId(status.active)).catch(() => undefined)
@@ -146,16 +150,21 @@ export default function AppNav({
           <span className="nav-btn-label">Followed</span>
         </button>
         <button
-          className={view === 'catalog' ? 'nav-btn nav-btn-active' : 'nav-btn'}
+          className={`nav-btn${view === 'catalog' ? ' nav-btn-active' : ''}${guest ? ' nav-btn-locked' : ''}`}
           type="button"
-          title="Catalog"
-          aria-label="Catalog"
+          title={guest ? 'Catalog — sign in to F95zone to browse' : 'Catalog'}
+          aria-label={guest ? 'Catalog, requires sign-in' : 'Catalog'}
           onClick={() => onViewChange('catalog')}
         >
           <span className="nav-btn-icon">
             <CatalogIcon />
           </span>
           <span className="nav-btn-label">Catalog</span>
+          {guest ? (
+            <span className="nav-btn-lock" aria-hidden="true">
+              <LockIcon />
+            </span>
+          ) : null}
         </button>
       </div>
       <ToolbarSlot />
@@ -241,7 +250,7 @@ export default function AppNav({
         </button>
         <button
           ref={avatarRef}
-          className={accountOpen ? 'user-avatar is-open' : 'user-avatar'}
+          className={`user-avatar${guest ? ' is-guest' : ''}${accountOpen ? ' is-open' : ''}`}
           type="button"
           title={name}
           aria-label="Account"
@@ -249,18 +258,16 @@ export default function AppNav({
           aria-expanded={accountOpen}
           onClick={() => setAccountOpen((open) => !open)}
         >
-          {avatarInitials(username, userId)}
+          {guest ? '?' : avatarInitials(username, userId)}
         </button>
         {accountOpen && avatarRef.current ? (
           <MenuPopover
             anchor={avatarRef.current}
             header={name}
             items={[
-              {
-                id: 'logout',
-                label: 'Log out',
-                onClick: onLogout
-              }
+              guest
+                ? { id: 'signin', label: 'Sign in to F95zone', onClick: onSignIn }
+                : { id: 'logout', label: 'Log out', onClick: onLogout }
             ]}
             onClose={() => setAccountOpen(false)}
           />

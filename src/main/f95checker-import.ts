@@ -262,7 +262,8 @@ async function importTagHighlights(
   const highlights = jsonValue<Record<string, number>>(settingsRow?.tags_highlights, {})
   const entries = Object.entries(highlights)
   if (!entries.length) return { favoriteTags: 0, hatedTags: 0 }
-  const catalog = await fetchCatalogFilters()
+  const catalog = await fetchCatalogFilters().catch(() => null)
+  if (!catalog) return { favoriteTags: 0, hatedTags: 0 }
   const byName = new Map(catalog.tags.map((tag) => [tag.name.trim().toLowerCase(), tag]))
   const settings = await getSettings()
   const favorites: FavoriteTag[] = [...settings.favoriteTags]

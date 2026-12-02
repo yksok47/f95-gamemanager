@@ -38,6 +38,54 @@ export function shouldResumePendingUpdate(input: {
   return input.nowMs - input.lastAttemptMs >= APPLY_RESUME_COOLDOWN_MS
 }
 
+export function staleUpdateTempNames(names: string[], prefixes: string[], pid: number): string[] {
+  return names.filter((name) =>
+    prefixes.some(
+      (prefix) =>
+        name.startsWith(prefix) && name !== `${prefix}${pid}` && !name.startsWith(`${prefix}${pid}-`)
+    )
+  )
+}
+
+const TRANSIENT_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EAGAIN'])
+
+export function isTransientFsErrorCode(code: string | null | undefined): boolean {
+  return Boolean(code && TRANSIENT_FS_CODES.has(code))
+}
+
+export const UPDATE_FILE_VANISHED_MESSAGE =
+  'The downloaded update file was removed before it could be installed. Antivirus software (such as Windows Security) may have quarantined it. Check its protection history, then try again.'
+
+export const UPDATE_FILE_LOCKED_MESSAGE =
+  'The update file is locked by another program, usually antivirus software scanning it. Wait a moment, then try again.'
+
+export function friendlyAppUpdateError(message: string, code?: string | null): string {
+  if (code === 'ENOENT') return UPDATE_FILE_VANISHED_MESSAGE
+  if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') return UPDATE_FILE_LOCKED_MESSAGE
+  if (/rate limit/i.test(message)) {
+    return 'GitHub is temporarily limiting update checks from your network. Try again in an hour.'
+  }
+  return message
+}
+
+export type PendingUpdateMarker = {
+  version: string
+  kind: string
+}
+
+export function parsePendingUpdateMarker(text: string): PendingUpdateMarker | null {
+  try {
+    const parsed = JSON.parse(text) as Partial<PendingUpdateMarker> | null
+    if (!parsed || typeof parsed.version !== 'string' || typeof parsed.kind !== 'string') return null
+    const version = parsed.version.trim()
+    const kind = parsed.kind.trim()
+    if (!version || !kind) return null
+    return { version, kind }
+  } catch {
+    return null
+  }
+}
+
 export function windowsApplyCmdContents(): string {
   return [
     '@echo off',
@@ -199,6 +247,13 @@ function Invoke-Retry([scriptblock]$action) {
 
 function Start-App($path, $workDir) {
   Start-Process -FilePath $path -WorkingDirectory $workDir
+}
+
+$lockPath = Join-Path $PSScriptRoot 'apply.lock'
+try {
+  $lockStream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+} catch {
+  exit 0
 }
 
 Set-Content -LiteralPath $readyFile -Value '1' -Encoding ASCII

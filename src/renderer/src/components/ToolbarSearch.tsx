@@ -8,6 +8,7 @@ type ToolbarSearchProps = {
   className?: string
   pageSearch?: boolean
   addon?: ReactNode
+  disabled?: boolean
 }
 
 export default function ToolbarSearch({
@@ -16,7 +17,8 @@ export default function ToolbarSearch({
   placeholder,
   className = 'toolbar-search',
   pageSearch = className === 'toolbar-search',
-  addon
+  addon,
+  disabled = false
 }: ToolbarSearchProps): JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null)
   const hasValue = Boolean(value)
@@ -31,6 +33,7 @@ export default function ToolbarSearch({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
+        disabled={disabled}
       />
       {hasValue ? (
         <button

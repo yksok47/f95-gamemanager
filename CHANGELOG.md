@@ -2,6 +2,22 @@
 
 To publish a release, add a section for the new version at the top of this file (`## 1.12.0 - YYYY-MM-DD`) and push it to `master`. The release workflow tags the version, builds every platform, and uses the section as the release notes.
 
+## 1.14.0 - 2026-12-02
+
+- Use the app without an F95zone account: choose "Continue without signing in" on the sign-in screen
+  - Your library, roster, saves and storage work as usual. The catalog, download links, thread search, replies and update checks ask you to sign in
+  - Sign in at any time from the account menu
+- Sign-in goes through F95zone's own sign-in page in a hidden window, so it passes F95zone's security check. The window only appears if there's a check to solve
+- Downloads from a game page you opened hours ago work again: F95zone's download links now expire after a few hours, so the app reloads the thread for a fresh link instead of showing F95zone's "link has expired" page
+- Storage: select several games, archives, installs or save folders (Shift+click for a range) and delete, uninstall or skip them all at once
+- Redesigned settings with a grouped side menu. The app remembers the last section you opened
+- More reliable app updates:
+  - Downloads retry on network errors and stalls, and the file is checked for size and checksum before installing
+  - Clearer errors when antivirus software removes or locks the update file, or GitHub limits update checks
+  - A half-finished update is only resumed if it's still newer than the running version
+- Check for and install app updates from the sign-in screen
+- Importing from F95Checker no longer fails when F95zone's tag list can't be loaded
+
 ## 1.13.1 - 2026-11-05
 
 - One-click downloads work again: the app passes F95zone's "Continue to …" download page by itself, and only shows it when there's a captcha or check to solve

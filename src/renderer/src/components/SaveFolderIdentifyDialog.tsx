@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type JSX, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { engineFromPrefixIds } from '@shared/prefixes'
 import { notifyCaught } from './ErrorNotifications'
+import { useSignedIn } from '../lib/auth-mode'
 import { SavePeekStrip } from './SavePeek'
 
 export type SaveFolderIdentifyTarget = {
@@ -110,6 +111,7 @@ export default function SaveFolderIdentifyDialog({
   const hint = folderSearchHint(target.folderName)
   const [query, setQuery] = useState(hint)
   const [search, setSearch] = useState(hint)
+  const signedIn = useSignedIn()
   const [games, setGames] = useState<SearchHit[]>([])
   const [loading, setLoading] = useState(Boolean(hint.trim().length >= 2))
   const [searchError, setSearchError] = useState(false)
@@ -214,6 +216,10 @@ export default function SaveFolderIdentifyDialog({
         })
       }
       if (!cancelled) setGames(local)
+      if (!signedIn) {
+        if (!cancelled) setLoading(false)
+        return
+      }
 
       try {
         const page = await window.api.catalog.list({
@@ -263,7 +269,7 @@ export default function SaveFolderIdentifyDialog({
     return () => {
       cancelled = true
     }
-  }, [matchedSavesByThread, search, target.folderName, targetKey])
+  }, [matchedSavesByThread, search, target.folderName, targetKey, signedIn])
 
   useEffect(() => {
     function onKey(event: KeyboardEvent): void {
@@ -417,7 +423,9 @@ export default function SaveFolderIdentifyDialog({
             <p className="muted">
               {searchError
                 ? 'Catalog search failed. Try again.'
-                : 'No games matched that search. Try different keywords.'}
+                : signedIn
+                  ? 'No games matched that search. Try different keywords.'
+                  : 'None of your followed games matched. Sign in to F95zone to search the full catalog.'}
             </p>
           )}
         </div>

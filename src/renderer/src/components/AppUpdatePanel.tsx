@@ -19,7 +19,7 @@ function phaseLabel(status: AppUpdateStatus): string {
       ? 'An update is ready to install.'
       : 'A newer packaged build is on GitHub. Dev mode cannot replace itself.'
   }
-  if (status.phase === 'error') return status.error || 'Update check failed.'
+  if (status.phase === 'error') return ''
   return status.packaged ? '' : 'Running from source — install a packaged build to apply updates.'
 }
 
@@ -80,8 +80,8 @@ export default function AppUpdatePanel({ status }: AppUpdatePanelProps): JSX.Ele
         </div>
       </dl>
       {phaseLabel(status) ? <p className="muted download-meta">{phaseLabel(status)}</p> : null}
-      {status.error && status.phase === 'error' ? (
-        <p className="app-update-error">{status.error}</p>
+      {status.phase === 'error' ? (
+        <p className="app-update-error">{status.error || 'Update check failed.'}</p>
       ) : null}
       {showProgress ? (
         <div

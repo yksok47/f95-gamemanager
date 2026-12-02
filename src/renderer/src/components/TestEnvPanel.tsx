@@ -72,7 +72,6 @@ export default function TestEnvPanel({ status }: { status: TestEnvStatus }): JSX
 
   return (
     <div className="settings-tab-body">
-      <h2 className="settings-heading">Test environments</h2>
       <p className="muted settings-lead">
         Debug builds only. A test env is a separate app data folder: library, settings, cloud saves,
         downloads history and P2P state start empty. Your F95zone session is copied in when the env

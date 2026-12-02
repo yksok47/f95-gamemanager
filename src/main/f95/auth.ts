@@ -18,6 +18,7 @@ import {
 import { sendToRenderer } from '../windows'
 import { resetCatalogRequestState } from './catalog'
 import { F95Error, f95Fetch, onSignedInPage, onSignedOutPage, type SignedOutPage } from './http'
+import { submitLoginInWindow } from './login-window'
 import {
   parseTwoStepError,
   parseTwoStepForm,
@@ -26,7 +27,6 @@ import {
   type TwoStepForm
 } from './two-step-parse'
 
-const TOKEN_RE = /name="_xfToken"\s+value="([^"]+)"/
 const AUTH_ERROR_RE =
   /<div class="blockMessage blockMessage--error[^"]*"[^>]*>([\s\S]*?)<\/div>/i
 const TWO_STEP_URL = 'https://f95zone.to/login/two-step'
@@ -76,8 +76,8 @@ function pageUrlOf(response: Response): string {
   return response.url || TWO_STEP_URL
 }
 
-function landedSignedIn(response: Response, body: string): boolean {
-  return Boolean(getCookie('xf_user')) && signedInAfterAuthStep(body, response.url || HOME_URL)
+function landedSignedIn(url: string, body: string): boolean {
+  return Boolean(getCookie('xf_user')) && signedInAfterAuthStep(body, url)
 }
 
 function emitAuthChange(change: AuthChange): void {
@@ -121,40 +121,13 @@ export async function login(username: string, password: string): Promise<LoginRe
   await clearSession()
   resetCatalogRequestState()
 
-  const { body: loginPage } = await f95Fetch('/login/', {}, { authFlow: true })
-  const token = loginPage.match(TOKEN_RE)?.[1]
-  if (!token) {
-    throw new F95Error('Could not read the F95zone login form. The site layout may have changed.', 'parse')
-  }
+  const { url, body } = await submitLoginInWindow(loginName, password)
 
-  const form = new URLSearchParams({
-    login: loginName,
-    password,
-    remember: '1',
-    _xfRedirect: '/',
-    _xfToken: token
-  })
-
-  const { response, body } = await f95Fetch(
-    '/login/login',
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Origin: 'https://f95zone.to',
-        Referer: 'https://f95zone.to/login/'
-      },
-      body: form.toString()
-    },
-    { authFlow: true }
-  )
-
-  const pageUrl = pageUrlOf(response)
-  if (landedSignedIn(response, body)) {
+  if (landedSignedIn(url || HOME_URL, body)) {
     return completeLogin(loginName, body)
   }
 
-  const twoStep = parseTwoStepForm(body, pageUrl)
+  const twoStep = parseTwoStepForm(body, url || TWO_STEP_URL)
   if (twoStep) {
     pendingTwoStep = { loginName, form: twoStep }
     return { status: 'two_step', challenge: challengeFrom(twoStep, null) }
@@ -196,7 +169,7 @@ export async function submitTwoStep(payload: TwoStepPayload): Promise<LoginResul
   )
 
   const pageUrl = pageUrlOf(response)
-  if (landedSignedIn(response, body)) {
+  if (landedSignedIn(response.url || HOME_URL, body)) {
     return completeLogin(pending.loginName, body)
   }
 
@@ -271,7 +244,7 @@ async function rememberCookieChallenge(): Promise<TwoStepForm | { restored: stri
   const pageUrl = pageUrlOf(response)
   const form = parseTwoStepForm(body, pageUrl)
   if (form) return form
-  return landedSignedIn(response, body) ? { restored: body } : null
+  return landedSignedIn(response.url || HOME_URL, body) ? { restored: body } : null
 }
 
 async function recoverSession(page: SignedOutPage): Promise<void> {

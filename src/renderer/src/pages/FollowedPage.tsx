@@ -41,6 +41,7 @@ import {
 import { useAdvancedFilters } from '../lib/use-advanced-filters'
 import { useGroupByUpdateDate } from '../lib/group-by-update-date'
 import { useFollowSyncStatus } from '../lib/follow-sync'
+import { SIGN_IN_HINT, useSignedIn } from '../lib/auth-mode'
 import { useLibraryByThread, usePlaySessions } from '../lib/library'
 import { followSyncLabel, followSyncProgress } from '@shared/follow-sync'
 
@@ -175,6 +176,7 @@ export default function FollowedPage({
   onSessionExpired,
   hiddenThreadIds
 }: FollowedPageProps): JSX.Element {
+  const signedIn = useSignedIn()
   const libraryByThread = useLibraryByThread()
   const sessions = usePlaySessions()
   const advanced = useAdvancedFilters(favoriteTags, hatedTags)
@@ -466,12 +468,15 @@ export default function FollowedPage({
                 : 'Check updates'
             }
             title={
-              sync?.running
-                ? `Click to stop · ${followSyncLabel(sync)}`
-                : sync?.lastRunAt
-                  ? `Last check ${formatRelativeTime(sync.lastRunAt)}`
-                  : 'Refresh all followed games from the catalog'
+              !signedIn
+                ? 'Sign in to F95zone to check for updates'
+                : sync?.running
+                  ? `Click to stop · ${followSyncLabel(sync)}`
+                  : sync?.lastRunAt
+                    ? `Last check ${formatRelativeTime(sync.lastRunAt)}`
+                    : 'Refresh all followed games from the catalog'
             }
+            disabled={!signedIn && !sync?.running}
             onClick={() => void checkUpdates()}
           >
             {sync?.running ? (
@@ -506,11 +511,17 @@ export default function FollowedPage({
                     {
                       id: 'watched',
                       label: 'Watched threads',
+                      disabled: !signedIn,
+                      hint: signedIn ? undefined : 'Sign in',
+                      title: signedIn ? undefined : SIGN_IN_HINT,
                       onClick: () => void runImport('watched')
                     },
                     {
                       id: 'bookmarks',
                       label: 'Bookmarks',
+                      disabled: !signedIn,
+                      hint: signedIn ? undefined : 'Sign in',
+                      title: signedIn ? undefined : SIGN_IN_HINT,
                       onClick: () => void runImport('bookmarks')
                     },
                     {

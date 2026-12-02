@@ -141,6 +141,62 @@ function sortDirectionCopy(sort: StorageSort, descending: boolean): { title: str
     : { title: 'Smallest first', label: 'Sort smallest first' }
 }
 
+function gameSelectionKey(threadId: number): string {
+  return `game:${threadId}`
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`
+}
+
+function RowCheck({
+  checked,
+  label,
+  onToggle
+}: {
+  checked: boolean
+  label: string
+  onToggle: (range: boolean) => void
+}): JSX.Element {
+  return (
+    <label className="storage-row-check" title="Select (Shift+click for a range)">
+      <input
+        type="checkbox"
+        checked={checked}
+        aria-label={label}
+        onChange={(event) => onToggle((event.nativeEvent as MouseEvent).shiftKey === true)}
+      />
+    </label>
+  )
+}
+
+function SelectAllCheck({
+  total,
+  selected,
+  onChange
+}: {
+  total: number
+  selected: number
+  onChange: (all: boolean) => void
+}): JSX.Element {
+  const ref = useRef<HTMLInputElement | null>(null)
+  const all = total > 0 && selected === total
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = selected > 0 && selected < total
+  }, [selected, total])
+  return (
+    <label className="storage-row-check">
+      <input
+        ref={ref}
+        type="checkbox"
+        checked={all}
+        aria-label={all ? 'Clear selection' : 'Select all'}
+        onChange={() => onChange(!all)}
+      />
+    </label>
+  )
+}
+
 function StorageCover({ url, title }: { url: string | null; title: string }): JSX.Element {
   const [broken, setBroken] = useState(!url)
   useEffect(() => {
@@ -255,11 +311,21 @@ export default function StoragePage({ onOpen }: StoragePageProps): JSX.Element {
   const [identifyTarget, setIdentifyTarget] = useState<SaveFolderIdentifyTarget | null>(null)
   const [importCandidate, setImportCandidate] = useState<LibraryImportCandidate | null>(null)
   const [importing, setImporting] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const [bulkProgress, setBulkProgress] = useState<{ label: string; done: number; total: number } | null>(
+    null
+  )
   const menuAnchor = useRef<HTMLButtonElement | null>(null)
+  const selectionAnchor = useRef<string | null>(null)
 
   useEffect(() => {
     void ensure()
   }, [ensure])
+
+  useEffect(() => {
+    setSelected(new Set())
+    selectionAnchor.current = null
+  }, [tab])
 
   const needle = query.trim().toLowerCase()
   const listSort = listSortForTab(tab, sort)
@@ -325,6 +391,239 @@ export default function StoragePage({ onOpen }: StoragePageProps): JSX.Element {
     () => stats.items.filter((item) => item.pendingImport && item.importPath),
     [stats.items]
   )
+  const tabItems = tab === 'archives' ? archives : tab === 'installs' ? installs : tab === 'saves' ? saves : null
+  const visibleIds = useMemo(
+    () => (tabItems ? tabItems.map((item) => item.id) : games.map((game) => gameSelectionKey(game.threadId))),
+    [tabItems, games]
+  )
+  const selectedGames = useMemo(
+    () => (tab === 'games' ? games.filter((game) => selected.has(gameSelectionKey(game.threadId))) : []),
+    [tab, games, selected]
+  )
+  const selectedItems = useMemo(
+    () => (tabItems ? tabItems.filter((item) => selected.has(item.id)) : []),
+    [tabItems, selected]
+  )
+  const selectedCount = tab === 'games' ? selectedGames.length : selectedItems.length
+  const selectedBytes =
+    tab === 'games'
+      ? selectedGames.reduce((sum, game) => sum + game.totalBytes, 0)
+      : selectedItems.reduce((sum, item) => sum + item.bytes, 0)
+
+  function toggleSelected(id: string, range: boolean): void {
+    const anchor = selectionAnchor.current
+    selectionAnchor.current = id
+    setSelected((prev) => {
+      const next = new Set(prev)
+      const from = range && anchor ? visibleIds.indexOf(anchor) : -1
+      const to = visibleIds.indexOf(id)
+      if (from >= 0 && to >= 0 && from !== to) {
+        const value = !prev.has(id)
+        for (let i = Math.min(from, to); i <= Math.max(from, to); i++) {
+          if (value) next.add(visibleIds[i])
+          else next.delete(visibleIds[i])
+        }
+        return next
+      }
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function setAllSelected(all: boolean): void {
+    selectionAnchor.current = null
+    setSelected(all ? new Set(visibleIds) : new Set())
+  }
+
+  async function runBulk<T>(
+    label: string,
+    targets: T[],
+    work: (target: T) => Promise<unknown>,
+    failed: string
+  ): Promise<void> {
+    if (!targets.length) return
+    setActing('bulk-selection')
+    setBulkProgress({ label, done: 0, total: targets.length })
+    let failures = 0
+    let lastError: unknown = null
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        try {
+          await work(targets[i])
+        } catch (err) {
+          failures++
+          lastError = err
+        }
+        setBulkProgress({ label, done: i + 1, total: targets.length })
+      }
+      await refresh()
+    } catch (err) {
+      notifyCaught(err, 'Could not refresh storage.')
+    } finally {
+      setActing(null)
+      setBulkProgress(null)
+      setSelected(new Set())
+      selectionAnchor.current = null
+    }
+    if (failures) {
+      const detail = lastError instanceof Error && lastError.message ? ` Last error: ${lastError.message}` : ''
+      notifyError(`${failed} ${failures} of ${targets.length} failed.${detail}`)
+    }
+  }
+
+  async function confirmBulk(title: string, message: string, confirmLabel: string): Promise<boolean> {
+    return confirm({ title, message, confirmLabel, danger: true })
+  }
+
+  async function bulkDeleteArchives(ids: string[], bytes: number): Promise<void> {
+    if (!ids.length) return
+    if (
+      !(await confirmBulk(
+        'Delete archives',
+        `Delete ${plural(ids.length, 'archive')} (${formatBytes(bytes)})? Installed copies are kept.`,
+        'Delete'
+      ))
+    ) {
+      return
+    }
+    await runBulk('Deleting archives', ids, (id) => window.api.library.removeArchive(id), 'Some archives could not be deleted.')
+  }
+
+  async function bulkUninstall(ids: string[], bytes: number, what: string): Promise<void> {
+    if (!ids.length) return
+    if (
+      !(await confirmBulk(
+        'Uninstall',
+        `Uninstall ${what} (${formatBytes(bytes)})? Extracted folders will be deleted. Archives and saves are kept.`,
+        'Uninstall'
+      ))
+    ) {
+      return
+    }
+    await runBulk('Uninstalling', ids, (id) => window.api.library.uninstall(id), 'Some games could not be uninstalled.')
+  }
+
+  async function bulkDeleteSaves(
+    targets: Array<{ threadId: number; savePath?: string }>,
+    bytes: number,
+    what: string
+  ): Promise<void> {
+    if (!targets.length) return
+    if (
+      !(await confirmBulk(
+        'Delete saves',
+        `Delete ${what} (${formatBytes(bytes)})? This cannot be undone.`,
+        'Delete saves'
+      ))
+    ) {
+      return
+    }
+    await runBulk(
+      'Deleting saves',
+      targets,
+      (target) => window.api.library.clearSaves(target.threadId, target.savePath),
+      'Some saves could not be deleted.'
+    )
+  }
+
+  async function bulkSkipImports(paths: string[]): Promise<void> {
+    if (!paths.length) return
+    await runBulk('Skipping', paths, (path) => window.api.library.dismissImport(path), 'Some files could not be skipped.')
+  }
+
+  function bulkActions(): Array<{ id: string; label: string; danger: boolean; run: () => void }> {
+    const actions: Array<{ id: string; label: string; danger: boolean; run: () => void }> = []
+    if (tab === 'games') {
+      const archiveIds = selectedGames.flatMap((game) => game.archiveIds)
+      const installIds = selectedGames.flatMap((game) => game.installIds)
+      const withSaves = selectedGames.filter((game) => game.saveBytes > 0 || game.savePath)
+      const archiveBytes = selectedGames.reduce((sum, game) => sum + game.archiveBytes, 0)
+      const installBytes = selectedGames.reduce((sum, game) => sum + game.installBytes, 0)
+      const saveBytes = withSaves.reduce((sum, game) => sum + game.saveBytes, 0)
+      if (archiveIds.length) {
+        actions.push({
+          id: 'archives',
+          label: `Delete archives (${formatBytes(archiveBytes)})`,
+          danger: true,
+          run: () => void bulkDeleteArchives(archiveIds, archiveBytes)
+        })
+      }
+      if (installIds.length) {
+        const gameCount = selectedGames.filter((game) => game.installIds.length).length
+        actions.push({
+          id: 'installs',
+          label: `Uninstall (${formatBytes(installBytes)})`,
+          danger: true,
+          run: () => void bulkUninstall(installIds, installBytes, plural(gameCount, 'game'))
+        })
+      }
+      if (withSaves.length) {
+        actions.push({
+          id: 'saves',
+          label: `Delete saves (${formatBytes(saveBytes)})`,
+          danger: true,
+          run: () =>
+            void bulkDeleteSaves(
+              withSaves.map((game) => ({ threadId: game.threadId })),
+              saveBytes,
+              `saves for ${plural(withSaves.length, 'game')}`
+            )
+        })
+      }
+      return actions
+    }
+    const pending = selectedItems.filter((item) => item.pendingImport && item.importPath)
+    const managed = selectedItems.filter((item) => !item.pendingImport && item.fileId)
+    const managedBytes = managed.reduce((sum, item) => sum + item.bytes, 0)
+    if (tab === 'archives' && managed.length) {
+      actions.push({
+        id: 'archives',
+        label: `Delete ${plural(managed.length, 'archive')}`,
+        danger: true,
+        run: () =>
+          void bulkDeleteArchives(
+            managed.map((item) => item.fileId as string),
+            managedBytes
+          )
+      })
+    }
+    if (tab === 'installs' && managed.length) {
+      actions.push({
+        id: 'installs',
+        label: `Uninstall ${plural(managed.length, 'version')}`,
+        danger: true,
+        run: () =>
+          void bulkUninstall(
+            managed.map((item) => item.fileId as string),
+            managedBytes,
+            plural(managed.length, 'version')
+          )
+      })
+    }
+    if (tab === 'saves' && selectedItems.length) {
+      actions.push({
+        id: 'saves',
+        label: `Delete ${plural(selectedItems.length, 'save folder')}`,
+        danger: true,
+        run: () =>
+          void bulkDeleteSaves(
+            selectedItems.map((item) => ({ threadId: item.threadId, savePath: item.savePath || undefined })),
+            selectedBytes,
+            plural(selectedItems.length, 'save folder')
+          )
+      })
+    }
+    if (pending.length) {
+      actions.unshift({
+        id: 'skip',
+        label: `Skip ${plural(pending.length, 'import')}`,
+        danger: false,
+        run: () => void bulkSkipImports(pending.map((item) => item.importPath as string))
+      })
+    }
+    return actions
+  }
 
   function openGame(
     game: Pick<StorageOpenGame, 'threadId' | 'title' | 'creator' | 'coverUrl' | 'engine'> & {
@@ -875,13 +1174,59 @@ export default function StoragePage({ onOpen }: StoragePageProps): JSX.Element {
           </div>
         </div>
 
+        {visibleIds.length ? (
+          <div className={selectedCount ? 'storage-select-bar storage-select-bar-active' : 'storage-select-bar'}>
+            <SelectAllCheck total={visibleIds.length} selected={selectedCount} onChange={setAllSelected} />
+            <span className="storage-select-summary">
+              {bulkProgress
+                ? `${bulkProgress.label}… ${bulkProgress.done} of ${bulkProgress.total}`
+                : selectedCount
+                  ? `${selectedCount} selected · ${formatBytes(selectedBytes)}`
+                  : <span className="muted">Select all</span>}
+            </span>
+            {selectedCount && !bulkProgress ? (
+              <div className="storage-select-actions">
+                {bulkActions().map((action) => (
+                  <button
+                    key={action.id}
+                    className={action.danger ? 'stop-btn' : 'ghost-btn'}
+                    type="button"
+                    disabled={Boolean(acting)}
+                    onClick={action.run}
+                  >
+                    {action.label}
+                  </button>
+                ))}
+                <button
+                  className="ghost-btn"
+                  type="button"
+                  disabled={Boolean(acting)}
+                  onClick={() => setAllSelected(false)}
+                >
+                  Clear
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {tab === 'games' ? (
           games.length ? (
             <ul className="storage-rows">
               {games.map((game) => {
                 const menuItems = gameMenuItems(game)
+                const key = gameSelectionKey(game.threadId)
+                const checked = selected.has(key)
                 return (
-                  <li key={game.threadId} className="storage-row">
+                  <li
+                    key={game.threadId}
+                    className={checked ? 'storage-row storage-row-selected' : 'storage-row'}
+                  >
+                    <RowCheck
+                      checked={checked}
+                      label={`Select ${game.title}`}
+                      onToggle={(range) => toggleSelected(key, range)}
+                    />
                     <button
                       className="storage-row-main"
                       type="button"
@@ -962,6 +1307,8 @@ export default function StoragePage({ onOpen }: StoragePageProps): JSX.Element {
             loading={scanning && !hasScan}
             actionLabel="Delete archive"
             busyId={acting}
+            selected={selected}
+            onToggle={toggleSelected}
             onOpen={(item) =>
               item.pendingImport ? void openImportReview(item) : openGame(item, 'files')
             }
@@ -980,6 +1327,8 @@ export default function StoragePage({ onOpen }: StoragePageProps): JSX.Element {
             loading={scanning && !hasScan}
             actionLabel="Uninstall"
             busyId={acting}
+            selected={selected}
+            onToggle={toggleSelected}
             onOpen={(item) =>
               item.pendingImport ? void openImportReview(item) : openGame(item, 'files')
             }
@@ -999,6 +1348,8 @@ export default function StoragePage({ onOpen }: StoragePageProps): JSX.Element {
             empty="No save folders found."
             loading={scanning && !hasScan}
             busyId={acting}
+            selected={selected}
+            onToggle={toggleSelected}
             onOpenGame={(item) => openGame(item, 'saves')}
             onOpenFolder={(item) => void openSaveFolder(item.savePath)}
             onIdentify={(item) => void identifySaveFolder(item)}
@@ -1078,6 +1429,8 @@ function StorageSavesList({
   empty,
   loading = false,
   busyId,
+  selected,
+  onToggle,
   onOpenGame,
   onOpenFolder,
   onIdentify,
@@ -1088,6 +1441,8 @@ function StorageSavesList({
   empty: string
   loading?: boolean
   busyId: string | null
+  selected: Set<string>
+  onToggle: (id: string, range: boolean) => void
   onOpenGame: (item: LibraryStorageItem) => void
   onOpenFolder: (item: LibraryStorageItem) => void
   onIdentify: (item: LibraryStorageItem) => void
@@ -1104,8 +1459,14 @@ function StorageSavesList({
         const pills = saveStatusPills(item)
         const canOpenGame = item.threadId > 0
         const identifying = busyId === `identify:${item.id}`
+        const checked = selected.has(item.id)
         return (
-          <li key={item.id} className="storage-row">
+          <li key={item.id} className={checked ? 'storage-row storage-row-selected' : 'storage-row'}>
+            <RowCheck
+              checked={checked}
+              label={`Select ${item.saveFolderName || item.title}`}
+              onToggle={(range) => onToggle(item.id, range)}
+            />
             <button
               className="storage-row-main"
               type="button"
@@ -1198,6 +1559,8 @@ function StorageItemList({
   loading = false,
   actionLabel,
   busyId,
+  selected,
+  onToggle,
   onOpen,
   onAction,
   onIdentify,
@@ -1210,6 +1573,8 @@ function StorageItemList({
   loading?: boolean
   actionLabel: string
   busyId: string | null
+  selected: Set<string>
+  onToggle: (id: string, range: boolean) => void
   onOpen: (item: LibraryStorageItem) => void
   onAction: (item: LibraryStorageItem) => void
   onIdentify?: (item: LibraryStorageItem) => void
@@ -1229,8 +1594,14 @@ function StorageItemList({
         const showFolder =
           (item.pendingImport && item.importPath && onReveal) ||
           (item.layoutMismatch && item.fileId && onShowInstall)
+        const checked = selected.has(item.id)
         return (
-          <li key={item.id} className="storage-row">
+          <li key={item.id} className={checked ? 'storage-row storage-row-selected' : 'storage-row'}>
+            <RowCheck
+              checked={checked}
+              label={`Select ${item.filename || item.title}`}
+              onToggle={(range) => onToggle(item.id, range)}
+            />
             <button className="storage-row-main" type="button" onClick={() => onOpen(item)}>
               <StorageCover url={item.coverUrl} title={item.title} />
               <span className="storage-row-copy">

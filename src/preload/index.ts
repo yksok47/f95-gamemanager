@@ -95,6 +95,9 @@ const api = {
       ipcRenderer.invoke('auth:twoStepProvider', providerId),
     cancelTwoStep: (): Promise<AuthSession> => ipcRenderer.invoke('auth:cancelTwoStep'),
     logout: (): Promise<AuthSession> => ipcRenderer.invoke('auth:logout'),
+    getGuestMode: (): Promise<boolean> => ipcRenderer.invoke('auth:guestMode'),
+    setGuestMode: (enabled: boolean): Promise<boolean> =>
+      ipcRenderer.invoke('auth:setGuestMode', enabled),
     onChange: (listener: (change: AuthChange) => void): (() => void) => {
       const wrapped = (_event: unknown, change: AuthChange): void => listener(change)
       ipcRenderer.on('auth:changed', wrapped)
