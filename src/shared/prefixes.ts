@@ -42,17 +42,25 @@ export function classifyPrefix(
 }
 
 /**
- * SAM latest_alpha filter IDs (not XenForo thread prefixes).
+ * F95 prefix IDs (shared by SAM latest_alpha and thread prefix links).
  * Used when /sam/latest_alpha/ cannot be parsed.
  */
+export const PREFIX_COMPLETED = 18
+export const PREFIX_ON_HOLD = 20
+export const PREFIX_ABANDONED = 22
+
 export const FALLBACK_PREFIXES: CatalogPrefix[] = [
-  { id: 13, name: 'Ongoing', group: 'status' },
-  { id: 18, name: 'Completed', group: 'status' },
-  { id: 14, name: 'On Hold', group: 'status' },
-  { id: 3, name: 'Abandoned', group: 'status' },
+  { id: PREFIX_COMPLETED, name: 'Completed', group: 'status' },
+  { id: PREFIX_ON_HOLD, name: 'Onhold', group: 'status' },
+  { id: PREFIX_ABANDONED, name: 'Abandoned', group: 'status' },
   { id: 7, name: "Ren'Py", group: 'engine' },
+  { id: 2, name: 'RPGM', group: 'engine' },
+  { id: 3, name: 'Unity', group: 'engine' },
   { id: 4, name: 'HTML', group: 'engine' },
-  { id: 31, name: 'Godot', group: 'engine' },
+  { id: 31, name: 'Unreal Engine', group: 'engine' },
+  { id: 116, name: 'Godot', group: 'engine' },
+  { id: 13, name: 'VN', group: 'engine' },
+  { id: 14, name: 'Others', group: 'engine' },
   { id: 19, name: 'Collection', group: 'other' }
 ]
 
@@ -154,9 +162,9 @@ export function prefixIdsNamed(
 ): number[] {
   const re = kind === 'completed' ? COMPLETED_RE : kind === 'abandoned' ? ABANDONED_RE : ON_HOLD_RE
   const ids = new Set<number>()
-  if (kind === 'completed') ids.add(18)
-  else if (kind === 'abandoned') ids.add(3)
-  else ids.add(14)
+  if (kind === 'completed') ids.add(PREFIX_COMPLETED)
+  else if (kind === 'abandoned') ids.add(PREFIX_ABANDONED)
+  else ids.add(PREFIX_ON_HOLD)
   for (const prefix of [...FALLBACK_PREFIXES, ...catalog]) {
     if (re.test(prefix.name)) ids.add(prefix.id)
   }
@@ -172,9 +180,9 @@ export function gameStatusFlags(
   const byId = prefixCatalogById(catalog)
   for (const id of ids) {
     const name = byId.get(id)?.name ?? ''
-    if (id === 18 || COMPLETED_RE.test(name)) flags.completed = true
-    if (id === 3 || ABANDONED_RE.test(name)) flags.abandoned = true
-    if (id === 14 || ON_HOLD_RE.test(name)) flags.onHold = true
+    if (id === PREFIX_COMPLETED || COMPLETED_RE.test(name)) flags.completed = true
+    if (id === PREFIX_ABANDONED || ABANDONED_RE.test(name)) flags.abandoned = true
+    if (id === PREFIX_ON_HOLD || ON_HOLD_RE.test(name)) flags.onHold = true
   }
   return flags
 }

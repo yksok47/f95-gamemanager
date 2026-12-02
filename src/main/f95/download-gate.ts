@@ -1,8 +1,9 @@
-import { BrowserWindow, shell } from 'electron'
+import { BrowserWindow, shell, type WebContents } from 'electron'
 import { isF95DownloadGate } from '@shared/download-providers'
 import { freshGateLink, isStaleGateLink } from '@shared/f95-gate-links'
+import type { F95GateCountdown } from '@shared/types'
 import { appIcon } from '../app-icon'
-import { isUsableWindow } from '../windows'
+import { isUsableWindow, sendToRenderer } from '../windows'
 import { coalesceInflight } from './inflight'
 import { usableDestination } from './masked'
 import { rememberedGateLink } from './gate-links'
@@ -15,6 +16,7 @@ const CLICK_SETTLE_MS = 300
 const CLICK_RETRY_MS = 3_000
 const MAX_CLICKS = 3
 const REFRESH_MAX_AGE_MS = 5 * 60 * 1000
+const FOCUS_TIMEOUT_MS = 3_000
 
 const EXPIRED = 'expired'
 type GateOutcome = string | null | typeof EXPIRED
@@ -56,12 +58,12 @@ export async function resolveF95DownloadGate(
     refreshed = true
     link = (await refreshGateLink(threadId as number, pageUrl)) ?? link
   }
-  let outcome = await passGate(link)
+  let outcome = await passGate(link, pageUrl)
   if (outcome === EXPIRED && canRefresh && !refreshed) {
     const next = await refreshGateLink(threadId as number, pageUrl)
     if (next && next !== link) {
       link = next
-      outcome = await passGate(link)
+      outcome = await passGate(link, pageUrl)
     }
   }
   if (outcome === EXPIRED) throw new GateLinkExpiredError()
@@ -69,10 +71,10 @@ export async function resolveF95DownloadGate(
   return outcome
 }
 
-function passGate(pageUrl: string): Promise<GateOutcome> {
+function passGate(pageUrl: string, reportUrl: string): Promise<GateOutcome> {
   const key = gateKey(pageUrl)
   return coalesceInflight(inflight, key, async () => {
-    const outcome = await waitForCheck(pageUrl)
+    const outcome = await waitForCheck(pageUrl, reportUrl)
     if (outcome && outcome !== EXPIRED) resolved.set(key, outcome)
     return outcome
   })
@@ -117,6 +119,11 @@ type GateSnapshot = {
   disabled: boolean
   check: boolean
   expired: boolean
+  timed: boolean
+  real: boolean
+  front: boolean
+  seconds: number | null
+  generating: boolean
 }
 
 const READ_GATE = `(() => {
@@ -127,14 +134,32 @@ const READ_GATE = `(() => {
     document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"]')
   )
   var el = nodes.find(function (node) { return /^continue to\\b/i.test(text(node)) }) ||
-    document.querySelector('a.host_link, .host_link')
+    document.querySelector('.js-f95dlContinue, a.host_link, .host_link')
   var check = Boolean(
     document.querySelector(
       'iframe[src*="hcaptcha"], iframe[src*="recaptcha"], iframe[src*="turnstile"], iframe[src*="challenges.cloudflare"], .h-captcha, .g-recaptcha, .cf-turnstile, #challenge-form, form[action*="login"]'
     )
   )
   var expired = /download link has expired/i.test(document.body ? document.body.innerText || '' : '')
-  if (!el) return { found: false, href: null, disabled: false, check: check, expired: expired }
+  var page = document.querySelector('.f95dl-page')
+  var timed = Boolean(page && (page.getAttribute('data-front') === '1' || page.getAttribute('data-wait')))
+  var real = Boolean(page && page.getAttribute('data-real') === '1')
+  var front = document.visibilityState === 'visible' && document.hasFocus()
+  var countdown = page && page.querySelector('.js-f95dlCountdown')
+  var secondsEl = page && page.querySelector('.js-f95dlSeconds')
+  var seconds = countdown && secondsEl && !countdown.classList.contains('u-hidden')
+    ? parseInt(secondsEl.textContent || '', 10)
+    : NaN
+  var base = {
+    check: check,
+    expired: expired,
+    timed: timed,
+    real: real,
+    front: front,
+    seconds: isFinite(seconds) ? seconds : null,
+    generating: Boolean(el && el.getAttribute('aria-busy') === 'true')
+  }
+  if (!el) return Object.assign({ found: false, href: null, disabled: false }, base)
   var href =
     el.getAttribute('data-href') ||
     el.getAttribute('data-url') ||
@@ -146,7 +171,7 @@ const READ_GATE = `(() => {
       el.getAttribute('aria-disabled') === 'true' ||
       /\\bis-disabled\\b|\\bdisabled\\b/.test(el.className || '')
   )
-  return { found: true, href: href, disabled: disabled, check: check, expired: expired }
+  return Object.assign({ found: true, href: href, disabled: disabled }, base)
 })()`
 
 const CLICK_GATE = `(() => {
@@ -168,7 +193,29 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function waitForCheck(pageUrl: string): Promise<GateOutcome> {
+function countdownOf(url: string, snap: GateSnapshot): F95GateCountdown {
+  if (snap.generating) return { url, state: 'generating', seconds: 0 }
+  if (snap.seconds == null) return { url, state: 'waiting', seconds: null }
+  return { url, state: snap.front ? 'counting' : 'paused', seconds: snap.seconds }
+}
+
+async function emulateFocus(win: BrowserWindow): Promise<void> {
+  const contents: WebContents = win.webContents
+  try {
+    await win.loadURL('about:blank')
+    if (!contents.debugger.isAttached()) contents.debugger.attach('1.3')
+    await Promise.race([
+      contents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }),
+      sleep(FOCUS_TIMEOUT_MS).then(() => {
+        throw new Error('timed out')
+      })
+    ])
+  } catch (error) {
+    console.warn('[f95] could not keep the download page in front', error)
+  }
+}
+
+function waitForCheck(pageUrl: string, reportUrl: string): Promise<GateOutcome> {
   const parent = BrowserWindow.getFocusedWindow()
   const win = new BrowserWindow({
     width: 1000,
@@ -184,19 +231,30 @@ function waitForCheck(pageUrl: string): Promise<GateOutcome> {
     webPreferences: {
       sandbox: true,
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      backgroundThrottling: false
     }
   })
 
   return new Promise((resolve) => {
     let settled = false
     let revealed = false
+    let reported = ''
     const timer = setTimeout(() => finish(null), CHECK_TIMEOUT_MS)
+
+    function report(next: F95GateCountdown): boolean {
+      const key = `${next.state}:${next.seconds}`
+      if (key === reported) return false
+      reported = key
+      sendToRenderer('f95gate:countdown', next)
+      return true
+    }
 
     function finish(href: GateOutcome): void {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (reported) report({ url: reportUrl, state: 'done', seconds: null })
       if (isUsableWindow(win)) win.close()
       resolve(href)
     }
@@ -238,8 +296,9 @@ function waitForCheck(pageUrl: string): Promise<GateOutcome> {
     })
     win.on('closed', () => finish(null))
 
-    const quietUntil = Date.now() + QUIET_MS
+    let quietUntil = Date.now() + QUIET_MS
     void (async () => {
+      await emulateFocus(win)
       await win.loadURL(pageUrl).catch(() => {})
       let readySince = 0
       let clicks = 0
@@ -264,7 +323,12 @@ function waitForCheck(pageUrl: string): Promise<GateOutcome> {
             return
           }
           if (snap?.check && (!snap.found || snap.disabled)) reveal()
-          if (snap?.found && !snap.disabled) {
+          if (snap?.timed) {
+            const countdown = countdownOf(reportUrl, snap)
+            const moving = countdown.state === 'counting' || countdown.state === 'generating'
+            if (report(countdown) && moving) quietUntil = Date.now() + QUIET_MS
+          }
+          if (snap?.found && !snap.disabled && !snap.real) {
             if (!readySince) readySince = Date.now()
             const due = clicks === 0 ? CLICK_SETTLE_MS : CLICK_RETRY_MS
             if (clicks < MAX_CLICKS && Date.now() - Math.max(readySince, lastClick) >= due) {

@@ -8,11 +8,13 @@ import { capTagsPerTier } from '@shared/ranked-tags'
 import {
   DEFAULT_CATALOG_PAGE_SIZE,
   DEFAULT_CLOUD_SAVE_KEEP_COUNT,
+  DEFAULT_GAME_DETAILS_TAB,
   GAME_RARITIES,
   TAG_QUERY_LIMIT,
   TAG_TIERS,
   isCatalogPageSize,
   isCloudSaveKeepCount,
+  normalizeGameDetailsTab,
   type AppSettings,
   type CatalogPageSize,
   type CloudSaveKeepCount,
@@ -37,6 +39,7 @@ export type SyncedSettingKey =
   | 'p2pEnabled'
   | 'p2pUploadLimitKBps'
   | 'catalogPageSize'
+  | 'detailsDefaultTab'
   | 'cloudSaveKeepCount'
   | 'cloudSaveIncludeAutoQuick'
   | 'quickFilters'
@@ -48,6 +51,7 @@ export const SYNCED_SETTING_KEYS: SyncedSettingKey[] = [
   'p2pEnabled',
   'p2pUploadLimitKBps',
   'catalogPageSize',
+  'detailsDefaultTab',
   'cloudSaveKeepCount',
   'cloudSaveIncludeAutoQuick',
   'quickFilters',
@@ -199,6 +203,7 @@ export function emptySyncedSettings(): SyncedSettings {
     p2pEnabled: false,
     p2pUploadLimitKBps: 0,
     catalogPageSize: DEFAULT_CATALOG_PAGE_SIZE,
+    detailsDefaultTab: DEFAULT_GAME_DETAILS_TAB,
     cloudSaveKeepCount: DEFAULT_CLOUD_SAVE_KEEP_COUNT,
     cloudSaveIncludeAutoQuick: true,
     quickFilters: [],
@@ -215,6 +220,7 @@ export function pickPortableSettings(settings: AppSettings): SyncedSettings {
     p2pEnabled: Boolean(settings.p2pEnabled),
     p2pUploadLimitKBps: normalizeUploadLimitKBps(settings.p2pUploadLimitKBps),
     catalogPageSize: normalizeCatalogPageSize(settings.catalogPageSize),
+    detailsDefaultTab: normalizeGameDetailsTab(settings.detailsDefaultTab),
     cloudSaveKeepCount: normalizeCloudSaveKeepCount(settings.cloudSaveKeepCount),
     cloudSaveIncludeAutoQuick:
       typeof settings.cloudSaveIncludeAutoQuick === 'boolean'

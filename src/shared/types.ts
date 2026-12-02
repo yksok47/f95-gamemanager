@@ -144,6 +144,30 @@ export function isCatalogPageSize(value: unknown): value is CatalogPageSize {
   return typeof value === 'number' && (CATALOG_PAGE_SIZES as readonly number[]).includes(value)
 }
 
+export const GAME_DETAILS_TABS = [
+  'overview',
+  'downloads',
+  'files',
+  'reviews',
+  'posts',
+  'gallery',
+  'about',
+  'changelog',
+  'saves',
+  'userNotes',
+  'renpy'
+] as const
+export type GameDetailsTab = (typeof GAME_DETAILS_TABS)[number]
+export const DEFAULT_GAME_DETAILS_TAB: GameDetailsTab = 'overview'
+
+export function isGameDetailsTab(value: unknown): value is GameDetailsTab {
+  return typeof value === 'string' && (GAME_DETAILS_TABS as readonly string[]).includes(value)
+}
+
+export function normalizeGameDetailsTab(value: unknown): GameDetailsTab {
+  return isGameDetailsTab(value) ? value : DEFAULT_GAME_DETAILS_TAB
+}
+
 export const RARITY_RANK: Record<GameRarity, number> = {
   infamous: 0,
   regular: 1,
@@ -250,6 +274,7 @@ export type AppSettings = {
   p2pUploadLimitKBps: number
   /** Titles loaded per catalog page. */
   catalogPageSize: CatalogPageSize
+  detailsDefaultTab: GameDetailsTab
   /** OFF by default. Sync saves to Google Drive when signed in. */
   cloudSavesEnabled: boolean
   /** Newest slot saves per game to keep in Drive. 0 = unlimited. */
@@ -380,6 +405,14 @@ export type ShellOpenOptions = {
 /** Result of opening a download or provider link from the app. */
 export type ShellOpenResult = {
   downloaded: boolean
+}
+
+export type F95GateCountdownState = 'counting' | 'paused' | 'generating' | 'waiting' | 'done'
+
+export type F95GateCountdown = {
+  url: string
+  state: F95GateCountdownState
+  seconds: number | null
 }
 
 export type GameFileContext = {

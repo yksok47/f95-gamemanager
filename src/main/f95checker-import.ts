@@ -5,24 +5,26 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   TAGS_PER_TIER_LIMIT,
   TAG_TIERS,
+  type CatalogFilters,
   type F95CheckerImportResult,
   type FavoriteTag,
-  type GameRarity,
   type HatedTag,
-  type Subscription,
-  type VersionPlayStat
+  type Subscription
 } from '@shared/types'
-import { asText } from '@shared/text'
+import { fetchCatalogFilters } from './f95/catalog'
 import {
-  catalogTimestamp,
-  ensureKnownVersion,
-  setVersionPlayStatus,
-  touchVersionPlayStat,
-  usableVersion
-} from '@shared/updates'
-import { fetchCatalogFilters, uniqueScreenUrls } from './f95/catalog'
-import { threadUrl } from './f95/parse'
-import { F95CHECKER_TAG_NAMES } from './f95checker-tags'
+  f95CheckerCatalogMap,
+  f95CheckerEventsByGame,
+  f95CheckerGame,
+  f95CheckerInstalledVersion,
+  f95CheckerNote,
+  f95CheckerTagName,
+  isF95CheckerThread,
+  jsonValue,
+  namesById,
+  tagKey,
+  type F95CheckerRow
+} from './f95checker-map'
 import { folderBytes } from './disk-usage'
 import { isSamePath } from './extra-library-dirs'
 import { addImportedLibraryFile } from './game-files-store'
@@ -30,37 +32,8 @@ import { getGameNote, setGameNote } from './game-notes-store'
 import { getSettings, saveSettings } from './settings-store'
 import { enrichIncompleteSubscriptions, mergeImportedSubscriptions } from './subscriptions-store'
 
-type Row = Record<string, unknown>
-
-const EVENT_INSTALLED = 4
-const EVENT_FINISHED = 3
 const HIGHLIGHT_POSITIVE = 1
 const OS_KEYS: Record<string, string> = { win32: '1', linux: '2', darwin: '3' }
-
-const ENGINE_BY_TYPE: Record<number, string> = {
-  2: 'Adrift',
-  4: 'Flash',
-  5: 'HTML',
-  6: 'Java',
-  10: 'QSP',
-  11: 'RAGS',
-  13: 'RPG Maker',
-  14: "Ren'Py",
-  16: 'Tads',
-  19: 'Unity',
-  20: 'Unreal',
-  21: 'WebGL',
-  22: 'Wolf RPG',
-  31: 'Godot'
-}
-
-const RARITY_BY_RATING: Record<number, GameRarity> = {
-  1: 'infamous',
-  2: 'regular',
-  3: 'rare',
-  4: 'epic',
-  5: 'legendary'
-}
 
 export function defaultF95CheckerDbPath(): string {
   return join(app.getPath('appData'), 'f95checker', 'db.sqlite3')
@@ -75,27 +48,13 @@ function num(value: unknown): number {
   return Number.isFinite(n) ? n : 0
 }
 
-function jsonValue<T>(value: unknown, fallback: T): T {
-  if (typeof value !== 'string' || !value) return fallback
-  try {
-    return JSON.parse(value) as T
-  } catch {
-    return fallback
-  }
-}
-
-function versionOf(value: unknown): string {
-  const version = text(value)
-  return version === 'Unchecked' ? '' : usableVersion(version)
-}
-
 function tableExists(db: DatabaseSync, name: string): boolean {
   return Boolean(db.prepare("select 1 from sqlite_master where type='table' and name=?").get(name))
 }
 
-function readRows(db: DatabaseSync, table: string): Row[] {
+function readRows(db: DatabaseSync, table: string): F95CheckerRow[] {
   if (!tableExists(db, table)) return []
-  return db.prepare(`select * from ${table}`).all() as Row[]
+  return db.prepare(`select * from ${table}`).all() as F95CheckerRow[]
 }
 
 function osDir(value: unknown): string {
@@ -111,81 +70,6 @@ function isDir(path: string): boolean {
   }
 }
 
-type GameEvents = { installed: string[]; finished: string[] }
-
-function eventsByGame(rows: Row[]): Map<number, GameEvents> {
-  const out = new Map<number, GameEvents>()
-  for (const row of rows) {
-    const id = num(row.game_id)
-    const type = num(row.type)
-    if (!id || (type !== EVENT_INSTALLED && type !== EVENT_FINISHED)) continue
-    const version = usableVersion(jsonValue<unknown[]>(row.arguments, [])[0])
-    if (!version) continue
-    const entry = out.get(id) ?? { installed: [], finished: [] }
-    ;(type === EVENT_INSTALLED ? entry.installed : entry.finished).push(version)
-    out.set(id, entry)
-  }
-  return out
-}
-
-function playedVersionsFor(
-  row: Row,
-  events: GameEvents | undefined,
-  lastLaunched: number
-): { playedVersions: VersionPlayStat[]; lastPlayedVersion: string } {
-  const installed = versionOf(row.installed)
-  const finished = versionOf(row.finished)
-  let stats = ensureKnownVersion([], versionOf(row.version), catalogTimestamp(num(row.last_updated)))
-  for (const version of [...(events?.installed ?? []), installed]) {
-    stats = ensureKnownVersion(stats, version)
-  }
-  for (const version of new Set([...(events?.finished ?? []), finished].filter(Boolean))) {
-    stats = setVersionPlayStatus(stats, version, 'played')
-  }
-  if (installed && lastLaunched) stats = touchVersionPlayStat(stats, installed, lastLaunched)
-  const lastPlayedVersion = installed && lastLaunched ? installed : finished
-  return { playedVersions: stats, lastPlayedVersion }
-}
-
-function subscriptionFor(row: Row, events: GameEvents | undefined): Subscription {
-  const threadId = num(row.id)
-  const lastLaunched = catalogTimestamp(num(row.last_launched))
-  const { playedVersions, lastPlayedVersion } = playedVersionsFor(row, events, lastLaunched)
-  return {
-    threadId,
-    title: asText(row.name),
-    creator: text(row.developer),
-    version: versionOf(row.version),
-    coverUrl: null,
-    rating: num(row.score),
-    likes: 0,
-    views: 0,
-    updatedAt: '',
-    timestamp: catalogTimestamp(num(row.last_updated)),
-    threadUrl: threadUrl(threadId),
-    source: 'manual',
-    addedAt: catalogTimestamp(num(row.added_on)) || Date.now(),
-    rarity: RARITY_BY_RATING[num(row.rating)] ?? 'regular',
-    tags: [],
-    prefixes: [],
-    screens: uniqueScreenUrls(jsonValue<string[]>(row.previews_urls, [])),
-    engine: ENGINE_BY_TYPE[num(row.type)] ?? '',
-    lastPlayedVersion,
-    lastPlayedAt: lastLaunched,
-    playtimeMs: 0,
-    playedVersions,
-    checkedAt: 0,
-    archived: Boolean(num(row.archived))
-  }
-}
-
-function isF95Game(row: Row): boolean {
-  if (num(row.custom)) return false
-  if (num(row.id) <= 0) return false
-  const url = text(row.url)
-  return !url || /f95zone\.to\/threads\//i.test(url)
-}
-
 async function importNote(threadId: number, note: string): Promise<boolean> {
   if (!note) return false
   const existing = await getGameNote(threadId)
@@ -194,8 +78,8 @@ async function importNote(threadId: number, note: string): Promise<boolean> {
   return true
 }
 
-function resolveExecutable(row: Row, exeDir: string): string {
-  for (const exe of jsonValue<string[]>(row.executables, [])) {
+function resolveExecutable(row: F95CheckerRow, exeDir: string): string {
+  for (const exe of jsonValue<unknown[]>(row.executables, [])) {
     const value = text(exe)
     if (!value) continue
     const full = isAbsolute(value) ? value : exeDir ? join(exeDir, value) : ''
@@ -204,7 +88,7 @@ function resolveExecutable(row: Row, exeDir: string): string {
   return ''
 }
 
-async function importInstall(game: Subscription, row: Row, exePath: string): Promise<void> {
+async function importInstall(game: Subscription, row: F95CheckerRow, exePath: string): Promise<void> {
   const installPath = dirname(exePath)
   await addImportedLibraryFile({
     kind: 'install',
@@ -215,7 +99,7 @@ async function importInstall(game: Subscription, row: Row, exePath: string): Pro
     context: {
       threadId: game.threadId,
       title: game.title,
-      version: versionOf(row.installed) || game.version,
+      version: f95CheckerInstalledVersion(row) || game.version,
       engine: game.engine,
       creator: game.creator,
       threadUrl: game.threadUrl,
@@ -226,7 +110,9 @@ async function importInstall(game: Subscription, row: Row, exePath: string): Pro
   })
 }
 
-async function importDirs(settingsRow: Row | undefined): Promise<{ libraryDirs: number; archiveDirs: number }> {
+async function importDirs(
+  settingsRow: F95CheckerRow | undefined
+): Promise<{ libraryDirs: number; archiveDirs: number }> {
   const settings = await getSettings()
   const libraryDir = osDir(settingsRow?.default_exe_dir)
   const archiveDir = osDir(settingsRow?.downloads_dir)
@@ -257,14 +143,15 @@ async function importDirs(settingsRow: Row | undefined): Promise<{ libraryDirs: 
 }
 
 async function importTagHighlights(
-  settingsRow: Row | undefined
-): Promise<{ favoriteTags: number; hatedTags: number }> {
-  const highlights = jsonValue<Record<string, number>>(settingsRow?.tags_highlights, {})
-  const entries = Object.entries(highlights)
-  if (!entries.length) return { favoriteTags: 0, hatedTags: 0 }
-  const catalog = await fetchCatalogFilters().catch(() => null)
-  if (!catalog) return { favoriteTags: 0, hatedTags: 0 }
-  const byName = new Map(catalog.tags.map((tag) => [tag.name.trim().toLowerCase(), tag]))
+  settingsRow: F95CheckerRow | undefined,
+  filters: CatalogFilters | null
+): Promise<{ favoriteTags: number; hatedTags: number; skippedTagHighlights: number }> {
+  const entries = Object.entries(jsonValue<Record<string, number>>(settingsRow?.tags_highlights, {}))
+  if (!entries.length) return { favoriteTags: 0, hatedTags: 0, skippedTagHighlights: 0 }
+  if (!filters?.tags.length) {
+    return { favoriteTags: 0, hatedTags: 0, skippedTagHighlights: entries.length }
+  }
+  const byKey = new Map(filters.tags.map((tag) => [tagKey(tag.name), tag]))
   const settings = await getSettings()
   const favorites: FavoriteTag[] = [...settings.favoriteTags]
   const hated: HatedTag[] = [...settings.hatedTags]
@@ -272,8 +159,8 @@ async function importTagHighlights(
   let favoriteTags = 0
   let hatedTags = 0
   for (const [key, highlight] of entries) {
-    const name = F95CHECKER_TAG_NAMES[Number(key)]
-    const tag = name ? byName.get(name.toLowerCase()) : undefined
+    const name = f95CheckerTagName(Number(key))
+    const tag = name ? byKey.get(tagKey(name)) : undefined
     if (!tag || known.has(tag.id)) continue
     if (num(highlight) === HIGHLIGHT_POSITIVE) {
       const tier = TAG_TIERS.find(
@@ -289,39 +176,50 @@ async function importTagHighlights(
     known.add(tag.id)
   }
   if (favoriteTags || hatedTags) await saveSettings({ favoriteTags: favorites, hatedTags: hated })
-  return { favoriteTags, hatedTags }
+  return { favoriteTags, hatedTags, skippedTagHighlights: 0 }
 }
 
 export async function importF95Checker(dbPath: string): Promise<F95CheckerImportResult> {
   if (!existsSync(dbPath)) throw new Error('F95Checker database not found.')
   const db = new DatabaseSync(dbPath, { readOnly: true })
-  let games: Row[]
-  let events: Row[]
-  let settingsRow: Row | undefined
+  let games: F95CheckerRow[]
+  let events: F95CheckerRow[]
+  let labels: F95CheckerRow[]
+  let tabs: F95CheckerRow[]
+  let settingsRow: F95CheckerRow | undefined
   try {
     if (!tableExists(db, 'games')) throw new Error('That file is not an F95Checker database.')
     games = readRows(db, 'games')
     events = readRows(db, 'timeline_events')
+    labels = readRows(db, 'labels')
+    tabs = readRows(db, 'tabs')
     settingsRow = readRows(db, 'settings')[0]
   } finally {
     db.close()
   }
 
-  const eventMap = eventsByGame(events)
-  const f95Games = games.filter(isF95Game)
-  const entries = f95Games.map((row) => subscriptionFor(row, eventMap.get(num(row.id))))
-  const { added, merged } = await mergeImportedSubscriptions(entries)
+  const filters = await fetchCatalogFilters().catch((error) => {
+    console.warn('[f95checker] catalog filters unavailable', error)
+    return null
+  })
+  const catalog = f95CheckerCatalogMap(filters)
+  const eventMap = f95CheckerEventsByGame(events)
+  const threads = games.filter(isF95CheckerThread)
+  const entries = threads.map((row) => f95CheckerGame(row, eventMap.get(num(row.id)), catalog))
+  const { added, merged, rated, addedIds } = await mergeImportedSubscriptions(entries)
 
+  const labelNames = namesById(labels)
+  const tabNames = namesById(tabs)
   let notes = 0
-  for (const row of f95Games) {
-    if (await importNote(num(row.id), text(row.notes))) notes += 1
+  for (const row of threads) {
+    if (await importNote(num(row.id), f95CheckerNote(row, labelNames, tabNames))) notes += 1
   }
 
   const exeDir = osDir(settingsRow?.default_exe_dir)
   let installs = 0
   let missingInstalls = 0
-  for (const [index, row] of f95Games.entries()) {
-    if (!jsonValue<string[]>(row.executables, []).length) continue
+  for (const [index, row] of threads.entries()) {
+    if (!jsonValue<unknown[]>(row.executables, []).length) continue
     const exePath = resolveExecutable(row, exeDir)
     if (!exePath) {
       missingInstalls += 1
@@ -337,25 +235,23 @@ export async function importF95Checker(dbPath: string): Promise<F95CheckerImport
   }
 
   const dirs = await importDirs(settingsRow)
-  const tags = await importTagHighlights(settingsRow)
-    .then((result) => ({ ...result, skippedTagHighlights: 0 }))
-    .catch((error) => {
-      console.warn('[f95checker] tag highlight import failed', error)
-      const skippedTagHighlights = Object.keys(
-        jsonValue<Record<string, number>>(settingsRow?.tags_highlights, {})
-      ).length
-      return { favoriteTags: 0, hatedTags: 0, skippedTagHighlights }
-    })
+  const tags = await importTagHighlights(settingsRow, filters).catch((error) => {
+    console.warn('[f95checker] tag highlight import failed', error)
+    const skippedTagHighlights = Object.keys(
+      jsonValue<Record<string, number>>(settingsRow?.tags_highlights, {})
+    ).length
+    return { favoriteTags: 0, hatedTags: 0, skippedTagHighlights }
+  })
 
-  void enrichIncompleteSubscriptions().catch(() => undefined)
+  void enrichIncompleteSubscriptions(addedIds).catch(() => undefined)
 
   return {
     found: games.length,
     added,
     merged,
-    skippedCustom: games.length - f95Games.length,
+    skippedCustom: games.length - threads.length,
     notes,
-    rated: f95Games.filter((row) => num(row.rating) > 0).length,
+    rated,
     installs,
     missingInstalls,
     ...dirs,

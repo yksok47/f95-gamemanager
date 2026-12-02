@@ -14,7 +14,8 @@ import type {
   ThreadDetails,
   ThreadReview,
   VersionPlayStat,
-  VersionPlayStatus
+  VersionPlayStatus,
+  F95GateCountdown
 } from '@shared/types'
 import {
   CONTENT_KIND_BY_ID,
@@ -93,6 +94,7 @@ import {
   transferMatchesLibraryFile
 } from '../lib/downloads'
 import { useGameDownloadProgress } from '../lib/download-progress'
+import { startingLabel, startingTitle, useGateCountdown } from '../lib/gate-countdown'
 import { applyDownloadMetadata } from '../lib/download-metadata'
 import { countDownloadMirrors, defaultPlatformFilter } from '../lib/download-layout'
 import { flagCountsOf, trustSignal } from '../lib/p2p-trust'
@@ -169,6 +171,7 @@ type GameDetailsPageProps = {
   p2pEnabled?: boolean
   p2pSharedHashes?: ReadonlySet<string>
   downloadProviderOrder?: readonly DownloadProviderId[]
+  defaultTab?: DetailsTab
   initialTab?: DetailsTab
   initialTabKey?: number
   elevated?: boolean
@@ -279,6 +282,7 @@ function GameDetailsPage({
   p2pEnabled = false,
   p2pSharedHashes,
   downloadProviderOrder = DEFAULT_DOWNLOAD_PROVIDER_ORDER,
+  defaultTab = 'overview',
   initialTab,
   initialTabKey = 0,
   elevated = false,
@@ -298,13 +302,12 @@ function GameDetailsPage({
   const [reloadToken, setReloadToken] = useState(0)
   const [catalogBusy, setCatalogBusy] = useState(false)
   const catalogLookupGen = useRef(0)
-  const [tab, setTab] = useState<DetailsTab>(initialTab ?? restoredSession?.tab ?? 'overview')
+  const startTab = initialTab ?? restoredSession?.tab ?? defaultTab
+  const [tab, setTab] = useState<DetailsTab>(startTab)
   const [savesTabReady, setSavesTabReady] = useState(
     (initialTab ?? restoredSession?.tab) === 'saves'
   )
-  const [postsTabReady, setPostsTabReady] = useState(
-    (initialTab ?? restoredSession?.tab) === 'posts'
-  )
+  const [postsTabReady, setPostsTabReady] = useState(startTab === 'posts')
   const [postsJump, setPostsJump] = useState<{ postId: number; key: number } | null>(null)
   const [aboutMode, setAboutMode] = useState<AboutMode>('description')
   const [renpyMode, setRenpyMode] = useState<RenpyMode>('options')
@@ -822,9 +825,10 @@ function GameDetailsPage({
   ])
 
   useEffect(() => {
+    if (!tabs.some((item) => item.id === tab)) return
     if (tab === 'saves') setSavesTabReady(true)
     if (tab === 'posts') setPostsTabReady(true)
-  }, [tab])
+  }, [tab, tabs])
 
   useEffect(() => {
     if (!initialTab) return
@@ -833,13 +837,14 @@ function GameDetailsPage({
 
   useEffect(() => {
     if (tabs.some((item) => item.id === tab)) return
-    if (initialTab && tabs.some((item) => item.id === initialTab)) {
-      setTab(initialTab)
+    const preferred = initialTab ?? defaultTab
+    if (tabs.some((item) => item.id === preferred)) {
+      setTab(preferred)
       return
     }
-    if (initialTab && !filesReady) return
+    if (!filesReady || busy) return
     setTab(tabs[0]?.id ?? 'overview')
-  }, [tabs, tab, initialTab, filesReady])
+  }, [tabs, tab, initialTab, defaultTab, filesReady, busy])
 
   useEffect(() => {
     if (!aboutModes.some((item) => item.id === aboutMode)) {
@@ -1238,6 +1243,8 @@ function GameDetailsPage({
     [files, latestInstalled, updates.updateAvailable, version]
   )
   const threadDownload = useGameDownloadProgress(summary.threadId)
+  const gateCountdown = useGateCountdown(startingUrl)
+  const gateOpen = Boolean(gateCountdown)
 
   useEffect(() => {
     if (!startingUrl) return
@@ -1245,9 +1252,10 @@ function GameDetailsPage({
       setStartingUrl(null)
       return
     }
+    if (gateOpen) return
     const timer = window.setTimeout(() => setStartingUrl(null), 30_000)
     return () => window.clearTimeout(timer)
-  }, [startingUrl, threadDownload])
+  }, [startingUrl, threadDownload, gateOpen])
 
   const libraryFileSections = useMemo(() => {
     const buckets = new Map<ContentKind, GameLibraryFile[]>()
@@ -2218,6 +2226,7 @@ function GameDetailsPage({
                     <UpdateActionButton
                       version={version}
                       starting={Boolean(startingUrl) && !threadDownload}
+                      gateCountdown={gateCountdown}
                       downloading={Boolean(updates.updateAvailable && threadDownload)}
                       downloadingPercent={
                         updates.updateAvailable && threadDownload ? threadDownload.percent : null
@@ -2267,10 +2276,11 @@ function GameDetailsPage({
                       className="primary-btn btn-progress"
                       type="button"
                       disabled={Boolean(startingUrl)}
+                      title={startingUrl ? startingTitle(gateCountdown) : undefined}
                       style={buttonProgressStyle(threadDownload?.percent)}
                     >
                       {startingUrl
-                        ? 'Starting…'
+                        ? startingLabel(gateCountdown)
                         : threadDownload?.percent == null
                           ? 'Downloading…'
                           : `Downloading ${threadDownload.percent}%`}
@@ -3256,6 +3266,7 @@ function buttonProgressStyle(percent: number | null | undefined): CSSProperties 
 function UpdateActionButton({
   version,
   starting,
+  gateCountdown,
   downloading,
   downloadingPercent,
   installing,
@@ -3264,6 +3275,7 @@ function UpdateActionButton({
 }: {
   version: string
   starting?: boolean
+  gateCountdown?: F95GateCountdown
   downloading: boolean
   downloadingPercent: number | null
   installing: boolean
@@ -3276,7 +3288,7 @@ function UpdateActionButton({
       ? 'Installing…'
       : `Installing… ${installingPercent}%`
     : starting
-      ? 'Starting…'
+      ? startingLabel(gateCountdown)
       : downloading
         ? downloadingPercent == null
           ? 'Downloading…'
@@ -3288,6 +3300,7 @@ function UpdateActionButton({
       className={inProgress ? 'update-btn btn-progress' : 'update-btn'}
       type="button"
       disabled={installing || starting}
+      title={starting ? startingTitle(gateCountdown) : undefined}
       style={buttonProgressStyle(percent)}
       onClick={onClick}
     >

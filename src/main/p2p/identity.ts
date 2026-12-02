@@ -43,8 +43,13 @@ async function loadOrCreate(): Promise<{ seederPubkey: string; privateKeyPem: st
   try {
     const raw = JSON.parse(await readFile(file, 'utf8')) as StoredIdentity
     let privateKeyPem: string
-    if (raw.encrypted && safeStorage.isEncryptionAvailable()) {
-      privateKeyPem = safeStorage.decryptString(Buffer.from(raw.privateKeyEnc, 'base64'))
+    if (raw.encrypted && (await safeStorage.isAsyncEncryptionAvailable())) {
+      const decrypted = await safeStorage.decryptStringAsync(Buffer.from(raw.privateKeyEnc, 'base64'))
+      privateKeyPem = decrypted.result
+      if (decrypted.shouldReEncrypt) {
+        const privateKeyEnc = (await safeStorage.encryptStringAsync(privateKeyPem)).toString('base64')
+        await persist({ ...raw, privateKeyEnc }).catch(() => undefined)
+      }
     } else {
       privateKeyPem = Buffer.from(raw.privateKeyEnc, 'base64').toString('utf8')
     }
@@ -63,8 +68,8 @@ async function loadOrCreate(): Promise<{ seederPubkey: string; privateKeyPem: st
 
   let privateKeyEnc: string
   let encrypted = false
-  if (safeStorage.isEncryptionAvailable()) {
-    privateKeyEnc = safeStorage.encryptString(privateKeyPem).toString('base64')
+  if (await safeStorage.isAsyncEncryptionAvailable()) {
+    privateKeyEnc = (await safeStorage.encryptStringAsync(privateKeyPem)).toString('base64')
     encrypted = true
   } else {
     console.warn('[p2p] safeStorage unavailable — storing identity key unencrypted locally')

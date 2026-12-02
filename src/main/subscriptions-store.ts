@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from 'fs/promises'
 import { dirname } from 'path'
-import { GAME_RARITIES, type CatalogGame, type GameRarity, type Subscription, type SubscriptionSource, type ThreadVersionHistory, type VersionPlayStatus } from '@shared/types'
+import { GAME_RARITIES, type CatalogGame, type GameRarity, type Subscription, type SubscriptionSource, type ThreadVersionHistory, type VersionPlayStat, type VersionPlayStatus } from '@shared/types'
 import { engineFromTitle } from '@shared/engines'
 import { engineFromPrefixIds } from '@shared/prefixes'
 import { asText } from '@shared/text'
@@ -19,7 +19,8 @@ import {
   removeVersionAlias,
   setVersionPlayStatus,
   setVersionReleasedAt,
-  touchVersionPlayStat
+  touchVersionPlayStat,
+  versionStatHasName
 } from '@shared/updates'
 import { uniqueScreenUrls } from './f95/catalog'
 import { lookupGame, isWeakCover } from './f95/lookup'
@@ -386,14 +387,30 @@ export async function addSubscriptions(entries: Subscription[]): Promise<{
   return { added, alreadyFollowed }
 }
 
+function importedPlayHistory(
+  existing: VersionPlayStat[] | undefined,
+  incoming: VersionPlayStat[]
+): VersionPlayStat[] {
+  const known = existing ?? []
+  return incoming
+    .filter((stat) => stat.status || stat.lastPlayedAt || stat.playtimeMs)
+    .map((stat) =>
+      known.some((item) => versionStatHasName(item, stat.version)) ? { ...stat, releasedAt: 0 } : stat
+    )
+}
+
 export async function mergeImportedSubscriptions(entries: Subscription[]): Promise<{
   added: number
   merged: number
+  rated: number
+  addedIds: number[]
 }> {
   const games = await readStore()
   const byId = new Map(games.map((game) => [game.threadId, game]))
   let added = 0
   let merged = 0
+  let rated = 0
+  const addedIds: number[] = []
   const touched: number[] = []
 
   for (const entry of entries) {
@@ -403,11 +420,23 @@ export async function mergeImportedSubscriptions(entries: Subscription[]): Promi
       games.push(game)
       byId.set(game.threadId, game)
       added += 1
+      if (game.rarity !== 'regular') rated += 1
+      addedIds.push(game.threadId)
       touched.push(game.threadId)
       continue
     }
     const before = JSON.stringify(existing)
-    if (existing.rarity === 'regular' && entry.rarity !== 'regular') existing.rarity = entry.rarity
+    if (existing.rarity === 'regular' && entry.rarity !== 'regular') {
+      existing.rarity = entry.rarity
+      rated += 1
+    }
+    if (!existing.creator && entry.creator) existing.creator = entry.creator
+    if (!existing.coverUrl && entry.coverUrl) existing.coverUrl = entry.coverUrl
+    if (!existing.engine && entry.engine) existing.engine = entry.engine
+    if (!existing.tags?.length && entry.tags.length) existing.tags = entry.tags
+    if (!existing.prefixes?.length && entry.prefixes.length) existing.prefixes = entry.prefixes
+    if (!existing.screens?.length && entry.screens.length) existing.screens = entry.screens
+    existing.playtimeMs = Math.max(existing.playtimeMs || 0, entry.playtimeMs || 0)
     existing.archived = existing.archived || entry.archived
     if (entry.addedAt && (!existing.addedAt || entry.addedAt < existing.addedAt)) {
       existing.addedAt = entry.addedAt
@@ -416,8 +445,11 @@ export async function mergeImportedSubscriptions(entries: Subscription[]): Promi
       existing.lastPlayedVersion = entry.lastPlayedVersion
     }
     existing.lastPlayedAt = Math.max(existing.lastPlayedAt || 0, entry.lastPlayedAt || 0)
-    existing.playedVersions = mergeVersionPlayStats(existing.playedVersions, entry.playedVersions)
-    existing.version = preferNewerVersion(existing.version, entry.version)
+    existing.playedVersions = mergeVersionPlayStats(
+      existing.playedVersions,
+      importedPlayHistory(existing.playedVersions, entry.playedVersions)
+    )
+    if (!existing.version) existing.version = entry.version
     if (JSON.stringify(existing) !== before) {
       merged += 1
       touched.push(existing.threadId)
@@ -427,24 +459,31 @@ export async function mergeImportedSubscriptions(entries: Subscription[]): Promi
   await writeStore(games)
   await Promise.all(touched.map((id) => touchSubscription(id)))
   if (touched.length) notifyUserDataChanged('data')
-  return { added, merged }
+  return { added, merged, rated, addedIds }
 }
 
-export async function enrichIncompleteSubscriptions(): Promise<Subscription[]> {
+export async function enrichIncompleteSubscriptions(
+  force: Iterable<number> = []
+): Promise<Subscription[]> {
   if (!getCookie('xf_user')) return readStore()
-  if (enriching) return enriching
-  enriching = runEnrichment().finally(() => {
+  const forced = new Set(force)
+  if (enriching) {
+    if (!forced.size) return enriching
+    return enriching.then(() => enrichIncompleteSubscriptions(forced))
+  }
+  enriching = runEnrichment(forced).finally(() => {
     enriching = null
   })
   return enriching
 }
 
-async function runEnrichment(): Promise<Subscription[]> {
+async function runEnrichment(forced: Set<number>): Promise<Subscription[]> {
   const attempted = new Set<number>()
 
   for (;;) {
     const next = (await readStore()).find(
-      (game) => !attempted.has(game.threadId) && needsDetails(game)
+      (game) =>
+        !attempted.has(game.threadId) && (forced.has(game.threadId) || needsDetails(game))
     )
     if (!next) break
     attempted.add(next.threadId)

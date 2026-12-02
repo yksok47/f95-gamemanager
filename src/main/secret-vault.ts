@@ -15,9 +15,9 @@ export function isSealedSecret(value: unknown): value is SealedSecret {
   return raw.scheme === 'safe-storage' && typeof raw.data === 'string'
 }
 
-function safeStorageUsable(): boolean {
+async function safeStorageUsable(): Promise<boolean> {
   try {
-    if (!safeStorage.isEncryptionAvailable()) return false
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) return false
     return process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'
   } catch {
     return false
@@ -49,15 +49,16 @@ export async function sealSecret(keyName: string, plain: string): Promise<Sealed
       console.warn('[secret-vault] TPM unavailable, falling back to OS secure storage', error)
     }
   }
-  if (safeStorageUsable()) {
-    return { scheme: 'safe-storage', data: safeStorage.encryptString(plain).toString('base64') }
+  if (await safeStorageUsable()) {
+    return { scheme: 'safe-storage', data: (await safeStorage.encryptStringAsync(plain)).toString('base64') }
   }
   return null
 }
 
 export async function unsealSecret(sealed: SealedSecret): Promise<string> {
   if (sealed.scheme === 'safe-storage') {
-    return safeStorage.decryptString(Buffer.from(sealed.data, 'base64'))
+    const { result } = await safeStorage.decryptStringAsync(Buffer.from(sealed.data, 'base64'))
+    return result
   }
   const dataKey = await tpmUnwrap(sealed.keyName, Buffer.from(sealed.key, 'base64'))
   const decipher = createDecipheriv('aes-256-gcm', dataKey, Buffer.from(sealed.iv, 'base64'))

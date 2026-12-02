@@ -28,6 +28,7 @@ import {
 import { linkText, mirrorAction, mirrorSource, mirrorTitle } from '../lib/download-picks'
 import { formatBytes } from '../lib/downloads'
 import { trustWarning } from '../lib/p2p-trust'
+import { startingLabel, startingTitle, useGateCountdown } from '../lib/gate-countdown'
 import { SplitButton, type MenuItem } from './MenuPopover'
 
 const HOST_OS =
@@ -94,15 +95,16 @@ function MirrorPicker({
   onOpen: (url: string, options?: OpenMirrorOptions) => void
 }): JSX.Element | null {
   const ranked = useMemo(() => rankMirrors(mirrors, providerOrder), [mirrors, providerOrder])
+  const starting = Boolean(startingUrl && ranked.some((mirror) => mirror.url === startingUrl))
+  const countdown = useGateCountdown(starting ? startingUrl : null)
   const best = ranked[0]
   if (!best) return null
-  const starting = Boolean(startingUrl && ranked.some((mirror) => mirror.url === startingUrl))
   const items = pickerMenuItems(ranked, onOpen)
   return (
     <SplitButton
-      label={starting ? 'Starting…' : mirrorAction(best)}
+      label={starting ? startingLabel(countdown) : mirrorAction(best)}
       detail={mirrorSource(best)}
-      title={mirrorTitle(best)}
+      title={(starting && startingTitle(countdown)) || mirrorTitle(best)}
       variant={primary ? 'primary' : 'ghost'}
       size="sm"
       busy={starting}

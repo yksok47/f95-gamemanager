@@ -1329,6 +1329,7 @@ input[type='search']::-webkit-search-results-decoration {
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
+  white-space: nowrap;
 }
 
 .split-btn-caret {

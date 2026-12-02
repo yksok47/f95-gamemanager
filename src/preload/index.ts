@@ -53,6 +53,7 @@ import type {
   ThreadReviewsPage,
   ShellOpenOptions,
   ShellOpenResult,
+  F95GateCountdown,
   IgnoredThread,
   FollowSyncStatus,
   UnRenAction,
@@ -635,7 +636,14 @@ const api = {
       url: string,
       context?: GameFileContext,
       options?: ShellOpenOptions
-    ): Promise<ShellOpenResult> => ipcRenderer.invoke('shell:open', url, context, options)
+    ): Promise<ShellOpenResult> => ipcRenderer.invoke('shell:open', url, context, options),
+    onGateCountdown: (listener: (countdown: F95GateCountdown) => void): (() => void) => {
+      const wrapped = (_event: unknown, next: F95GateCountdown): void => listener(next)
+      ipcRenderer.on('f95gate:countdown', wrapped)
+      return () => {
+        ipcRenderer.removeListener('f95gate:countdown', wrapped)
+      }
+    }
   },
   p2p: {
     status: (): Promise<unknown> => ipcRenderer.invoke('p2p:status'),

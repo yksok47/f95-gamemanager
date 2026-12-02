@@ -1,18 +1,7 @@
-import type { ThreadDetails } from '@shared/types'
+import type { GameDetailsTab, ThreadDetails } from '@shared/types'
 
 /** Main details-modal tabs. Image bytes are not part of this cache. */
-export type DetailsModalTab =
-  | 'overview'
-  | 'about'
-  | 'changelog'
-  | 'userNotes'
-  | 'gallery'
-  | 'downloads'
-  | 'files'
-  | 'saves'
-  | 'renpy'
-  | 'reviews'
-  | 'posts'
+export type DetailsModalTab = GameDetailsTab
 
 export type DetailsSession = {
   /** Parsed thread text (HTML, fields, review text, gallery URLs). Not image bytes. */

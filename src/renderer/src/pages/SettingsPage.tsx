@@ -17,6 +17,7 @@ import type {
   CloudSaveSyncStatus,
   CloudUserDataSyncStatus,
   FavoriteTag,
+  GameDetailsTab,
   HatedTag,
   TestEnvStatus
 } from '@shared/types'
@@ -30,6 +31,7 @@ import {
 import { TAGS_PER_TIER_LIMIT, TAG_QUERY_LIMIT } from '@shared/types'
 import { formatDateTime } from '@shared/updates'
 import DownloadProvidersEditor from '../components/DownloadProvidersEditor'
+import SelectMenu from '../components/SelectMenu'
 import HatedTagsEditor from '../components/HatedTagsEditor'
 import IgnoredThreadsPanel from '../components/IgnoredThreadsPanel'
 import RankedTagsEditor from '../components/RankedTagsEditor'
@@ -49,6 +51,20 @@ const IS_WINDOWS =
   osKindFromNavigator(navigator.platform, navigator.userAgent) === 'win'
 
 const TAB_STORAGE_KEY = 'settings.activeTab'
+
+const DETAILS_TAB_OPTIONS: Array<{ value: GameDetailsTab; label: string }> = [
+  { value: 'overview', label: 'Overview' },
+  { value: 'downloads', label: 'Downloads' },
+  { value: 'files', label: 'Files' },
+  { value: 'reviews', label: 'Reviews' },
+  { value: 'posts', label: 'Posts' },
+  { value: 'gallery', label: 'Gallery' },
+  { value: 'about', label: 'About' },
+  { value: 'changelog', label: 'Changelog' },
+  { value: 'saves', label: 'Saves' },
+  { value: 'userNotes', label: 'Notes' },
+  { value: 'renpy', label: 'Renpy' }
+]
 
 type SettingsTab =
   | 'general'
@@ -418,6 +434,25 @@ export default function SettingsPage({
                     </div>
                   </div>
                 </SettingRow>
+              </SettingsSection>
+              <SettingsSection title="Game details">
+                <SettingRow
+                  label="Default tab"
+                  description="The tab a game's details window opens on. Falls back to Overview when a game doesn't have that tab."
+                  control={
+                    <SelectMenu
+                      value={settings.detailsDefaultTab}
+                      options={DETAILS_TAB_OPTIONS}
+                      disabled={saving}
+                      ariaLabel="Default game details tab"
+                      onChange={(next) => {
+                        if (next !== settings.detailsDefaultTab) {
+                          void persist({ detailsDefaultTab: next })
+                        }
+                      }}
+                    />
+                  }
+                />
               </SettingsSection>
             </div>
           ) : null}

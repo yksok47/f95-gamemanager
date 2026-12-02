@@ -2,6 +2,17 @@
 
 To publish a release, add a section for the new version at the top of this file (`## 1.12.0 - YYYY-MM-DD`) and push it to `master`. The release workflow tags the version, builds every platform, and uses the section as the release notes.
 
+## 1.14.1 - 2026-12-02
+
+- Downloads work with F95zone's new timed download page: the app waits out the countdown in the background, and the download button shows how many seconds are left
+- Choose which tab a game's details window opens on (Settings → General → Game details)
+- Unity games are no longer marked as Abandoned, and games with the "Others" engine as On hold
+- Importing from F95Checker brings over more:
+  - Tags, engine and status (Completed, On hold, Abandoned), cover images and playtime
+  - F95Checker labels and tabs are added to the game's notes
+  - Games you already follow get missing details filled in without their version being changed
+  - Imported games load their details from F95zone right after the import
+
 ## 1.14.0 - 2026-12-02
 
 - Use the app without an F95zone account: choose "Continue without signing in" on the sign-in screen

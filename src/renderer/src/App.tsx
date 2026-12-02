@@ -13,6 +13,7 @@ import type {
 } from '@shared/types'
 import {
   DEFAULT_CATALOG_PAGE_SIZE,
+  DEFAULT_GAME_DETAILS_TAB,
   DEFAULT_CLOUD_SAVE_KEEP_COUNT,
   DEFAULT_SANDBOXIE_BOX,
   DEFAULT_SANDBOXIE_DIR
@@ -236,6 +237,7 @@ export default function App(): JSX.Element {
     trackerWebRtcUrl: P2P_ENV_DEFAULTS.TRACKER_WEBRTC_URL,
     p2pUploadLimitKBps: 0,
     catalogPageSize: DEFAULT_CATALOG_PAGE_SIZE,
+    detailsDefaultTab: DEFAULT_GAME_DETAILS_TAB,
     cloudSavesEnabled: false,
     cloudSaveKeepCount: DEFAULT_CLOUD_SAVE_KEEP_COUNT,
     cloudSaveIncludeAutoQuick: true,
@@ -1067,6 +1069,7 @@ export default function App(): JSX.Element {
                 p2pEnabled={p2pEnabled}
                 p2pSharedHashes={p2pSharedHashes}
                 downloadProviderOrder={settings.downloadProviderOrder}
+                defaultTab={settings.detailsDefaultTab}
                 initialTab={
                   detailsOpenTab?.threadId === game.threadId ? detailsOpenTab.tab : undefined
                 }
