@@ -2,7 +2,7 @@
 
 To publish a release, add a section for the new version at the top of this file (`## 1.12.0 - YYYY-MM-DD`) and push it to `master`. The release workflow tags the version, builds every platform, and uses the section as the release notes.
 
-## Unreleased
+## 1.14.4 - 2026-12-30
 
 - Installing a game no longer fails with an "ENOENT: no such file or directory, rename" error when its archive has a folder inside another folder with the same name
 
