@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto'
 import { mkdir, readdir, rename, rm } from 'fs/promises'
 import { join, sep } from 'path'
 import { createExtractorFromFile } from 'node-unrar-js'
@@ -25,7 +26,8 @@ async function unwrapSingleRoot(destDir: string): Promise<void> {
     const keep = entries.filter((entry) => !isJunkName(entry.name))
     if (keep.length !== 1 || !keep[0].isDirectory() || isProtectedRootDir(keep[0].name)) break
 
-    const wrapper = join(destDir, keep[0].name)
+    const wrapper = join(destDir, `.unwrap-${randomUUID()}`)
+    await rename(toFsPath(join(destDir, keep[0].name)), toFsPath(wrapper))
     const children = await readdir(toFsPath(wrapper), { withFileTypes: true })
     for (const child of children) {
       const from = join(wrapper, child.name)

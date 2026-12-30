@@ -2,6 +2,10 @@
 
 To publish a release, add a section for the new version at the top of this file (`## 1.12.0 - YYYY-MM-DD`) and push it to `master`. The release workflow tags the version, builds every platform, and uses the section as the release notes.
 
+## Unreleased
+
+- Installing a game no longer fails with an "ENOENT: no such file or directory, rename" error when its archive has a folder inside another folder with the same name
+
 ## 1.14.3 - 2026-12-02
 
 - Versions are ordered by their release dates on F95zone, so a renumbered build like "v0.3" after "v0.294" counts as the newest version
